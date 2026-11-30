@@ -22,7 +22,7 @@ const OTP_CONTENT = {
   },
 };
 
-const buildOtpEmail = ({ code, action, expiresInMinutes }) => {
+const buildOtpEmail = ({ code, action, expiresInMinutes, reference }) => {
   const content = OTP_CONTENT[action] || {
     subject: "Your Cold Air ACT verification code",
     eyebrow: "SECURE VERIFICATION",
@@ -35,6 +35,7 @@ const buildOtpEmail = ({ code, action, expiresInMinutes }) => {
 
   const text = [
     "COLD AIR ACT | AEROPULSE",
+    ...(reference ? ["Request reference: " + reference] : []),
     "",
     content.title,
     content.introduction,
@@ -119,7 +120,7 @@ const buildOtpEmail = ({ code, action, expiresInMinutes }) => {
   </body>
 </html>`;
 
-  return { subject: content.subject, text, html };
+  return { subject: reference ? content.subject + " [" + reference + "]" : content.subject, text, html };
 };
 
 module.exports = { buildOtpEmail };

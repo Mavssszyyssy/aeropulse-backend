@@ -17,7 +17,42 @@ const passwordStrengthLabel = (score = 0) => {
   return "Excellent";
 };
 
+
+const lengthError = (value) => {
+  if (typeof value !== "string" || !value) return "Password is required.";
+  if (value.length < 8) return "Password must be at least 8 characters.";
+  if (value.length > 25) return "Password must not exceed 25 characters.";
+  return "";
+};
+
+const missingCharacters = (value) => [
+  [/[A-Z]/.test(value), "an uppercase letter"],
+  [/[a-z]/.test(value), "a lowercase letter"],
+  [/\d/.test(value), "a number"],
+  [/[!-/:-@\x5b-\x60{-~]/.test(value), "a symbol such as !, @, or #"],
+].filter(([met]) => !met).map(([, label]) => label);
+
+const weakPasswordAdvice = (value) => {
+  const missing = missingCharacters(value);
+  const advice = "Choose a longer, less predictable password. Avoid common words, dates, and keyboard patterns.";
+  return missing.length ? advice + " Try adding " + missing.join(", ") + "." : advice;
+};
+
+const validateRegistrationPassword = (value) => lengthError(value)
+  || (calculatePasswordStrength(value) < MIN_REGISTRATION_PASSWORD_SCORE ? weakPasswordAdvice(value) : "");
+
+const validateAccountPassword = (value) => {
+  const invalidLength = lengthError(value);
+  if (invalidLength) return invalidLength;
+  const missing = missingCharacters(value);
+  const advice = missing.length ? ["Add " + missing.join(", ") + "."] : [];
+  if (/[\s\u0000-\u001f\u007f]/.test(value)) advice.push("Remove spaces and control characters.");
+  return advice.length ? "Password: " + advice.join(" ") : "";
+};
+
 module.exports = {
+  validateRegistrationPassword,
+  validateAccountPassword,
   MIN_REGISTRATION_PASSWORD_SCORE,
   calculatePasswordStrength,
   passwordStrengthLabel,

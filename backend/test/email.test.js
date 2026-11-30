@@ -130,3 +130,12 @@ test("password reset OTP email uses recovery-specific wording", () => {
   assert.match(email.html, /Reset your password/);
   assert.match(email.text, /never share this code/i);
 });
+
+test("separate OTP requests have distinct subjects without putting the code in the subject", () => {
+  const options = { code: "654321", action: "login_verification", expiresInMinutes: 5 };
+  const first = buildOtpEmail({ ...options, reference: "REF-A" });
+  const resend = buildOtpEmail({ ...options, code: "987654", reference: "REF-B" });
+  assert.notEqual(first.subject, resend.subject);
+  assert.doesNotMatch(resend.subject, /987654/);
+  assert.match(resend.text, /Verification code: 987654/);
+});

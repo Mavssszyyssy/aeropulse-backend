@@ -1,5 +1,6 @@
 const bcrypt = require("bcryptjs");
 const User = require("../models/User");
+const { validateAccountPassword } = require("../domain/passwordStrength");
 const { validatePersonName } = require("../domain/personNameValidation");
 const { validateAccountSuffix } = require("../domain/accountSuffix");
 const { BRANCHES } = require("../domain/branchRouting");
@@ -313,19 +314,6 @@ const normalizeNotifications = (current, payload = {}) => {
   if (next.inApp === undefined) next.inApp = Boolean(next.push);
   if (next.push === undefined) next.push = Boolean(next.inApp);
   return next;
-};
-
-const isStrongPassword = (value = "") => {
-  if (typeof value !== "string") return false;
-  const password = value;
-  if (password.length > 25) return false;
-  if (password.length < 8) return false;
-  if (!/(?=.*[a-z])/.test(password)) return false;
-  if (!/(?=.*[A-Z])/.test(password)) return false;
-  if (!/(?=.*\d)/.test(password)) return false;
-  if (!/[!-/:-@\[-`{-~]/.test(password)) return false;
-  if (/[\s\u0000-\u001f\u007f]/.test(password)) return false;
-  return true;
 };
 
 const canManageTargetProfile = (manager, target) => {
@@ -887,12 +875,8 @@ const changePassword = async (req, res) => {
     req.authUser.isFirstLogin &&
     ["admin", "technician"].includes(req.authUser.role)
   ) {
-    if (!isStrongPassword(newPassword)) {
-      return res.status(400).json({
-        message:
-          "New password must be 8-25 characters with uppercase, lowercase, a number, and a symbol (such as ! @ # . _ -). Spaces and control characters are not allowed.",
-      });
-    }
+    const passwordError = validateAccountPassword(newPassword);
+    if (passwordError) return res.status(400).json({ message: passwordError, fields: { newPassword: passwordError } });
     if (req.authUser.passwordHash && await bcrypt.compare(newPassword, req.authUser.passwordHash)) {
       return res.status(400).json({ message: "New password must be different from your initial password." });
     }
@@ -944,12 +928,8 @@ const changePassword = async (req, res) => {
   if (!valid) {
     return res.status(400).json({ message: "Current password is incorrect" });
   }
-  if (!isStrongPassword(newPassword)) {
-    return res.status(400).json({
-      message:
-        "New password must be 8-25 characters with uppercase, lowercase, a number, and a symbol (such as ! @ # . _ -). Spaces and control characters are not allowed.",
-    });
-  }
+  const passwordError = validateAccountPassword(newPassword);
+  if (passwordError) return res.status(400).json({ message: passwordError, fields: { newPassword: passwordError } });
   if (String(currentPassword) === String(newPassword)) {
     return res
       .status(400)

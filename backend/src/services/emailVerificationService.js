@@ -120,7 +120,11 @@ const createEmailVerification = async ({ accountId = "", challengeId = "", email
   });
 
   try {
-    const message = buildOtpEmail({ code, action, expiresInMinutes: OTP_TTL_MINUTES });
+    // A unique subject keeps separate code requests distinguishable in threaded inboxes.
+    const message = buildOtpEmail({
+      code, action, expiresInMinutes: OTP_TTL_MINUTES,
+      reference: crypto.randomBytes(6).toString("hex").toUpperCase(),
+    });
     await emailService.sendEmail({ to: normalizedEmail, ...message });
 
     // Start the advertised lifetime only after the mail provider accepts the

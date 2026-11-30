@@ -26,8 +26,8 @@ const {
   mergeClientRegistrationProgress,
 } = require("../domain/registrationProgress");
 const {
-  MIN_REGISTRATION_PASSWORD_SCORE,
-  calculatePasswordStrength,
+  validateRegistrationPassword,
+  validateAccountPassword,
 } = require("../domain/passwordStrength");
 const { validateEmailAddress } = require("../services/emailDomainPolicyService");
 const {
@@ -307,14 +307,8 @@ const register = async (req, res) => {
       return res.status(400).json({ message: firstName.error || lastName.error, fields: { ...(firstName.error ? { name_first: firstName.error } : {}), ...(lastName.error ? { name_last: lastName.error } : {}) } });
     }
     if (checkedSuffix.error) return res.status(400).json({ message: checkedSuffix.error, fields: { suffix: checkedSuffix.error } });
-    if (typeof password !== "string" || password.length < 8 || password.length > 25) {
-      return res.status(400).json({ message: "Password must be between 8 and 25 characters." });
-    }
-    if (calculatePasswordStrength(password) < MIN_REGISTRATION_PASSWORD_SCORE) {
-      return res.status(400).json({
-        message: "Password is not strong enough. Use a less predictable password with more length and variety.",
-      });
-    }
+    const passwordError = validateRegistrationPassword(password);
+    if (passwordError) return res.status(400).json({ message: passwordError, fields: { password: passwordError } });
     const normalizedEmail = normalizeEmail(email);
     if (!isValidEmail(normalizedEmail)) {
       return res.status(400).json({ message: "A valid email address is required." });
@@ -742,12 +736,8 @@ const resetPasswordWithCode = async (req, res) => {
     return res.status(400).json({ message: "Use email verification." });
   }
   const channel = "email";
-  if (typeof newPassword !== "string" || newPassword.length < 8 || newPassword.length > 25) {
-    return res.status(400).json({ message: "Password must be between 8 and 25 characters." });
-  }
-  if (!/(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!-/:-@\[-`{-~])/.test(newPassword) || /[\s\u0000-\u001f\u007f]/.test(newPassword)) {
-    return res.status(400).json({ message: "Password needs uppercase and lowercase letters, a number, a symbol, and no spaces." });
-  }
+  const passwordError = validateAccountPassword(newPassword);
+  if (passwordError) return res.status(400).json({ message: passwordError, fields: { newPassword: passwordError } });
   const accountIdentifier = normalizeIdentifier(identifier || requestedEmail);
   if (!accountIdentifier) return res.status(400).json({ message: "Enter your email address or unique account login ID." });
   const accountLoginId = normalizeIdentifier(req.body.accountLoginId || "");
