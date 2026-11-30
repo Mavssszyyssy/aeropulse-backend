@@ -141,7 +141,7 @@ const createEmailVerification = async ({ accountId = "", challengeId = "", email
   return { otpRequest };
 };
 
-const verifyEmailCode = async ({ accountId = "", challengeId = "", email = "", action, code }) => {
+const verifyEmailCode = async ({ accountId = "", challengeId = "", email = "", action, code, validateBeforeConsume }) => {
   const channel = "email";
   validateRequest({ accountId, challengeId, email, action, channel });
   const query = {
@@ -193,6 +193,10 @@ const verifyEmailCode = async ({ accountId = "", challengeId = "", email = "", a
       ok: false,
       reason: !attempted || Number(attempted.attempts || 0) >= OTP_MAX_ATTEMPTS ? "locked" : "invalid",
     };
+  }
+  if (validateBeforeConsume) {
+    const message = await validateBeforeConsume();
+    if (message) return { ok: false, reason: "precondition", message };
   }
   const verifiedAt = new Date();
   const consumed = await OtpRequest.findOneAndUpdate(

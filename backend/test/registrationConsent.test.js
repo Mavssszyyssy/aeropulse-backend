@@ -10,7 +10,7 @@ const auth = require('../src/controllers/authController');
 const { LEGAL_VERSION, validateRegistrationConsent } = require('../src/domain/registrationConsent');
 const agreed = { version: LEGAL_VERSION, app: true, service: true, warranty: true, privacy: true };
 const response = () => ({ statusCode: 200, status(n) { this.statusCode = n; return this; }, json(body) { this.body = body; return this; } });
-const body = legalConsent => ({ name_first: 'QA', name_last: 'Customer', email: 'legal@gmail.com', password: 'TestPass1!', legalConsent, registrationVerificationToken: jwt.sign({ purpose: 'registration_verification', email: 'legal@gmail.com' }, env.jwtSecret) });
+const body = legalConsent => ({ name_first: 'QA', name_last: 'Customer', email: 'legal@gmail.com', password: 'Saffron window orbit trampoline7!', legalConsent, registrationVerificationToken: jwt.sign({ purpose: 'registration_verification', email: 'legal@gmail.com' }, env.jwtSecret) });
 test('current, explicit consent is required; missing, stale and truthy strings fail', () => {
   assert.equal(validateRegistrationConsent(agreed), '');
   for (const value of [undefined, {}, {...agreed, version:'old'}, ...['app','service','warranty','privacy'].flatMap(key => [ {...agreed,[key]:false}, {...agreed,[key]:'true'} ])]) assert.ok(validateRegistrationConsent(value));
@@ -38,4 +38,12 @@ test('offline mobile policies match web documents verbatim', () => {
   const mobile=JSON.parse(fs.readFileSync(path.join(root,'bork5/caact-mobile/constants/legalPolicies.json'),'utf8'));
   assert.deepEqual(mobile,canonical);
   assert.equal(new Date(mobile.lastUpdated+' 00:00:00 UTC').toISOString().slice(0,10),LEGAL_VERSION);
+});
+
+test("registration rejects the username as a password before creating the account", async () => {
+  const req = { body: { ...body(null), alias: "River.Customer", password: "River.Customer2026!" } };
+  const res = response();
+  await auth.register(req, res);
+  assert.equal(res.statusCode, 400);
+  assert.match(res.body.fields.password, /username/);
 });

@@ -26,7 +26,7 @@ const {
   mergeClientRegistrationProgress,
 } = require("../domain/registrationProgress");
 const {
-  validateRegistrationPassword,
+  getPasswordIdentity,
   validateAccountPassword,
 } = require("../domain/passwordStrength");
 const { validateEmailAddress } = require("../services/emailDomainPolicyService");
@@ -307,7 +307,7 @@ const register = async (req, res) => {
       return res.status(400).json({ message: firstName.error || lastName.error, fields: { ...(firstName.error ? { name_first: firstName.error } : {}), ...(lastName.error ? { name_last: lastName.error } : {}) } });
     }
     if (checkedSuffix.error) return res.status(400).json({ message: checkedSuffix.error, fields: { suffix: checkedSuffix.error } });
-    const passwordError = validateRegistrationPassword(password);
+    const passwordError = validateAccountPassword(password, getPasswordIdentity({ alias, email, name_first, name_last }));
     if (passwordError) return res.status(400).json({ message: passwordError, fields: { password: passwordError } });
     const normalizedEmail = normalizeEmail(email);
     if (!isValidEmail(normalizedEmail)) {
@@ -732,7 +732,7 @@ const resetPasswordWithCode = async (req, res) => {
     return res.status(400).json({ message: "Use email verification." });
   }
   const channel = "email";
-  const passwordError = validateAccountPassword(newPassword);
+  const passwordError = validateAccountPassword(newPassword, [identifier, requestedEmail, req.body.accountLoginId]);
   if (passwordError) return res.status(400).json({ message: passwordError, fields: { newPassword: passwordError } });
   const accountIdentifier = normalizeIdentifier(identifier || requestedEmail);
   if (!accountIdentifier) return res.status(400).json({ message: "Enter your email address or unique account login ID." });
@@ -756,16 +756,24 @@ const resetPasswordWithCode = async (req, res) => {
     action: "password_reset",
     channel,
     code,
+    validateBeforeConsume: async () => {
+      const error = validateAccountPassword(newPassword, getPasswordIdentity(user));
+      if (error) return error;
+      if (await bcrypt.compare(newPassword, user.passwordHash || "")) {
+        return "New password must be different from your current password.";
+      }
+      return "";
+    },
   });
+  if (verification.reason === "precondition") {
+    return res.status(400).json({ message: verification.message, fields: { newPassword: verification.message } });
+  }
   if (!verification.ok) {
     return res.status(400).json({
       message: verification.reason === "locked"
         ? "Too many incorrect codes. Request a new verification code."
         : "The verification code is incorrect or expired.",
     });
-  }
-  if (await bcrypt.compare(newPassword, user.passwordHash || "")) {
-    return res.status(400).json({ message: "New password must be different from your current password. Request a new reset code to try again." });
   }
   const salt = await bcrypt.genSalt(10);
   user.passwordHash = await bcrypt.hash(newPassword, salt);
