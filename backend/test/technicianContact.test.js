@@ -26,7 +26,7 @@ test('technician alias cannot shadow another account username', async (t) => {
   });
   const save = t.mock.method(user, 'save', async () => user);
   const res = response();
-  await updateProfile({ authUser: user, body: { alias: 'taken.login' } }, res);
+  await updateProfile({ authUser: user, body: { alias: 'Taken.Login' } }, res);
   assert.equal(res.statusCode, 409);
   assert.equal(user.alias, 'tech.fixture');
   assert.equal(save.mock.callCount(), 0);
@@ -138,4 +138,20 @@ test('all supported phone formats complete setup with one canonical identity', a
     assert.equal(user.isFirstLogin, false);
     assert.ok(user.technicianOnboardedAt);
   }
+});
+
+test('case-only profile edits preserve the entered alias and keep the canonical sign-in key', async (t) => {
+  const user = new User({ name_first: 'Fixture', name_last: 'Tech', role: 'technician', alias: 'tech.fixture' });
+  t.mock.method(User, 'findOne', (query) => {
+    assert.deepEqual(query.$or, [{ alias: 'tech.fixture' }, { username: 'tech.fixture' }]);
+    assert.deepEqual(query._id, { $ne: user._id });
+    return { select: async () => null };
+  });
+  t.mock.method(user, 'save', async () => user);
+  const res = response();
+  await updateProfile({ authUser: user, body: { alias: ' Tech.Fixture ' } }, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(user.alias, 'tech.fixture');
+  assert.equal(res.body.user.alias, 'Tech.Fixture');
+  assert.equal(res.body.user.aliasDisplay, undefined);
 });

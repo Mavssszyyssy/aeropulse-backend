@@ -37,6 +37,7 @@ const branchCoverageRoutes = require("./routes/branchCoverageRoutes");
 const contactMessageRoutes = require("./routes/contactMessageRoutes");
 const cronRoutes = require("./routes/cronRoutes");
 const systemSettingsRoutes = require("./routes/systemSettingsRoutes");
+const philippineAddressRoutes = require("./routes/philippineAddressRoutes");
 
 const app = express();
 const isProduction = env.nodeEnv === "production";
@@ -130,6 +131,7 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
+app.use("/api/locations", philippineAddressRoutes);
 app.use("/api/cron", cronRoutes);
 
 app.use(

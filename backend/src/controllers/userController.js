@@ -343,7 +343,8 @@ const applyProfileUpdate = async (
     return { ok: false, status: 400, message: firstNameCheck?.error || lastNameCheck.error };
   }
   if (suffixCheck?.error) return { ok: false, status: 400, message: suffixCheck.error };
-  const proposedAlias = payload.alias === undefined ? null : String(payload.alias || "").trim().toLowerCase();
+  const aliasDisplay = payload.alias === undefined ? null : String(payload.alias || "").trim();
+  const proposedAlias = aliasDisplay?.toLowerCase() ?? null;
   if (proposedAlias !== null) {
     if (user.role === "customer" && !/^[a-z0-9_.-]{3,30}$/.test(proposedAlias)) {
       return { ok: false, status: 400, message: "Username must be 3-30 letters, numbers, dots, underscores, or hyphens." };
@@ -389,12 +390,9 @@ const applyProfileUpdate = async (
     if (fullName) user.name = fullName;
   }
   if (suffixCheck) user.suffix = suffixCheck.value;
-  if (payload.alias !== undefined) {
-    if (proposedAlias) {
-      user.alias = proposedAlias;
-    } else {
-      user.alias = undefined;
-    }
+  if (proposedAlias !== null) {
+    user.alias = proposedAlias || undefined;
+    user.aliasDisplay = aliasDisplay || undefined;
   }
   if (payload.username !== undefined) {
     const username = sanitizeOptionalUsername(payload.username);

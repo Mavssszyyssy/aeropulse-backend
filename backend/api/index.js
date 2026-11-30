@@ -77,6 +77,8 @@ module.exports = async (req, res) => {
     // database socket or a payment-provider request.
     const path = new URL(req.url || "/", "http://localhost").pathname;
     if (path === "/api/health") return healthResponse(req, res);
+    // The public directory is bundled with the API and needs no database connection.
+    if (path.startsWith("/api/locations/") && ["GET", "HEAD", "OPTIONS"].includes(req.method)) return app(req, res);
 
     await initialize();
     if (["/", "/api", "/api/index"].includes(path)) {

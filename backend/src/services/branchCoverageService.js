@@ -10,6 +10,7 @@ const DEFAULT_BRANCH_COVERAGE = [
 ];
 
 const normalize = (value = "") => String(value).trim().toLowerCase();
+const normalizeGeography = (value) => normalize(value).normalize("NFD").replace(/\p{M}/gu, "");
 const uniqueValues = (values = []) => Array.from(new Set(
   values.map((value) => String(value || "").trim()).filter(Boolean),
 ));
@@ -77,7 +78,7 @@ const getAddressLookupKeys = (address = {}) => uniqueValues([
   address.region,
   address.barangay,
   address.street,
-]).map(normalize).filter(Boolean);
+]).map(normalizeGeography).filter(Boolean);
 
 const resolveConfiguredBranch = async (address = {}) => {
   const keys = getAddressLookupKeys(address);
@@ -86,16 +87,16 @@ const resolveConfiguredBranch = async (address = {}) => {
 
   // Province ownership takes precedence over a legacy cross-branch coverage
   // entry. Older seeded Laguna rows may still contain "cavite" in MongoDB.
-  const province = normalize(address.province);
-  const ownProvinceBranch = branches.find((branch) => normalize(branch.name) === province);
+  const province = normalizeGeography(address.province);
+  const ownProvinceBranch = branches.find((branch) => normalizeGeography(branch.name) === province);
   if (ownProvinceBranch) return ownProvinceBranch;
 
   for (const key of keys) {
-    const match = branches.find((branch) => branch.coverageAreas.includes(key));
+    const match = branches.find((branch) => branch.coverageAreas.some((area) => normalizeGeography(area) === key));
     if (match) return match;
   }
   for (const key of keys) {
-    const match = branches.find((branch) => branch.coverageAreas.some((area) => key.includes(area)));
+    const match = branches.find((branch) => branch.coverageAreas.some((area) => key.includes(normalizeGeography(area))));
     if (match) return match;
   }
   return null;

@@ -96,6 +96,8 @@ const userSchema = new mongoose.Schema(
       trim: true,
       set: normalizeOptionalIdentity,
     },
+    // Keep the chosen casing separately from the indexed sign-in identifier.
+    aliasDisplay: { type: String, trim: true, set: normalizeOptionalIdentity },
     phone: {
       type: String,
       unique: true,
@@ -241,6 +243,8 @@ userSchema.set("toJSON", {
     ret.id = ret._id.toString();
     delete ret._id;
     delete ret.__v;
+    if (ret.alias && ret.aliasDisplay?.toLowerCase() === ret.alias) ret.alias = ret.aliasDisplay;
+    delete ret.aliasDisplay;
     delete ret.passwordHash;
     delete ret.expoPushTokens;
     delete ret.emailIdentityKey;

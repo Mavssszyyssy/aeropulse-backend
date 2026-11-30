@@ -10,13 +10,14 @@ test("province ownership wins over stale cross-branch coverage; unknown areas st
     select() { return this; },
     sort() { return this; },
     lean: async () => [
-      { name: "Cavite", coverageAreas: ["bacoor", "dasmarinas"], nearbyBranches: [], active: true },
+      { name: "Cavite", coverageAreas: ["bacoor", "dasmarinas", "paranaque"], nearbyBranches: [], active: true },
       { name: "Laguna", coverageAreas: ["laguna", "cavite", "cabuyao"], nearbyBranches: [], active: true },
     ],
   }));
   clearBranchCoverageCache();
   assert.equal((await resolveConfiguredBranch({ city: "Imus", province: "Cavite" }))?.name, "Cavite");
   assert.equal((await resolveConfiguredBranch({ city: "Cabuyao", province: "Laguna" }))?.name, "Laguna");
+  assert.equal((await resolveConfiguredBranch({ city: "City of Parañaque", province: "Metro Manila" }))?.name, "Cavite");
   assert.equal(await resolveConfiguredBranch({ city: "Unknown City", province: "Unknown Province" }), null);
   clearBranchCoverageCache();
 });

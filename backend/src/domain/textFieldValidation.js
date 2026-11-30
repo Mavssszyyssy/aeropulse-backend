@@ -38,6 +38,7 @@ const COMMON_TEXT_FIELDS = {
   municipality: [100, "City or municipality", "location"], submunicipality: [100, "Barangay", "location"],
 };
 const TECHNICAL_WORDS = new Set(["ac", "a/c", "hvac", "pcb", "txv", "eev", "ecm", "psc", "rpm", "cfm", "btu", "hp", "psi", "diy", "qr", "sku", "cod", "gcash", "ncr", "bgc", "ph", "st", "rd", "dr", "brgy", "bldg", "blk", "rm", "ng", "mga", "lg", "tcl", "vrf", "vrv", "ahu", "fcu", "bms", "vfd", "ddc", "dx", "rla", "lra"]);
+const LOCATION_ABBREVIATIONS = new Set(["bgh", "bps", "dps", "km", "lt", "mrr", "mt", "nbbs", "nha", "nw", "pd", "phhc", "pnr", "slu", "svp", "thtp", "xv", "xx"]);
 const SHORT_NAMES = new Set(["ng", "sy", "dy", "uy", "ty", "ly", "my", "vy", "jr", "sr"]);
 const NAME_SUFFIXES = new Set(["jr", "sr", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "phd", "edd", "md", "do", "dds", "dmd", "dvm", "rn", "cpa", "esq", "jd", "pe", "engr", "ree", "rme", "mba", "msc"]);
 const wordTokens = (text) => text.normalize("NFKC").replace(/\p{Cf}/gu, "").match(/[\p{L}\p{N}]+(?:[’'/-][\p{L}\p{N}]+)*/gu) || [];
@@ -52,6 +53,7 @@ function mechanicalWord(word, kind) {
   if (TECHNICAL_WORDS.has(lower) && kind !== "person") return false;
   if (["label", "address"].includes(kind) && /^[A-Z]{2,5}$/.test(word)) return false; // Brands, buildings and named components can be acronyms.
   if (kind === "person" && SHORT_NAMES.has(lower)) return false;
+  if (kind === "location" && (LOCATION_ABBREVIATIONS.has(lower) || NAME_SUFFIXES.has(lower))) return false;
   if (/[’'/-]/.test(word)) return word.split(/[’'/-]/).some((part) => mechanicalWord(part, kind));
   return /[b-df-hj-np-tv-z]{6,}/i.test(word)
     || (word.length >= 2 && !/[aeiouy]/i.test(word) && !(kind === "person" && word.length === 1));
@@ -82,6 +84,7 @@ function validateHumanText(value, { max = 1000, label = "Text", kind = "note", m
   }
   const lexical = words.filter((word) => /\p{L}/u.test(word));
   if (kind === "person" && /^\p{L}\.(?:\s+\p{L}\.)*$/u.test(text)) return "";
+  if (kind === "location" && /^g\.s\.i\.s\.$/i.test(text)) return "";
   // Apartments, lots and individual part numbers can be numeric. A narrative,
   // person or geographic location must contain meaningful letters.
   if (!lexical.length) return ["address", "identifier"].includes(kind) && words.length ? "" : invalid();

@@ -353,13 +353,8 @@ const register = async (req, res) => {
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(password, salt);
 
-    // Auto-generate alias from email if not provided (Technical Fallback)
-    const finalAlias = (
-      alias
-      || normalizedEmail.split("@")[0]
-    )
-      .toLowerCase()
-      .trim();
+    const aliasDisplay = String(alias || "").trim() || normalizedEmail.split("@")[0];
+    const finalAlias = normalizeIdentifier(aliasDisplay);
 
     const primaryLoc = locations[0] || null;
     let assignedBranch = "";
@@ -383,6 +378,7 @@ const register = async (req, res) => {
       name_last: lastName.value,
       suffix: checkedSuffix.value,
       alias: finalAlias,
+      aliasDisplay,
       ...(normalizedEmail ? { email: normalizedEmail } : {}),
       ...(normalizedPhone ? { phone: normalizedPhone } : {}),
       passwordHash,
