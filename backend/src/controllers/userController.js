@@ -30,7 +30,7 @@ const PROFILE_VISIBILITY_VALUES = ["public", "private", "role_based"];
 const NOTIFICATION_TYPES = ["account", "order", "system"];
 const MAX_SAVED_ADDRESSES = 8;
 
-const { canonicalizePhMobile, isValidPhMobile } = require("../utils/phMobile");
+const { canonicalizePhMobile, isValidPhMobile, resolveDeliveryPhone, withDeliveryPhones } = require("../utils/phMobile");
 const { withIdentityConflict } = require("../utils/optionalIdentity");
 const sanitizeText = (value = "", maxLength = 120) =>
   String(value || "")
@@ -111,7 +111,7 @@ const validateAddress = (address = {}) => {
   if (!address.phone || !String(address.phone).trim()) {
     errors.phone = "Phone number is required";
   } else if (!/^09\d{9}$/.test(address.phone)) {
-    errors.phone = "Phone number must be in format 09XXXXXXXXX";
+    errors.phone = "Enter a Philippine mobile number such as 09123456789 or +639123456789.";
   }
   const postalCodeError = validatePostalCodeForAddress(address);
   if (postalCodeError) errors.postalCode = postalCodeError;
@@ -217,7 +217,7 @@ const syncDefaultAddressFromProfile = (user) => {
         .join(" ") ||
       existing.name ||
       "Customer",
-    phone: canonicalizePhMobile(user.phone || existing.phone || ""),
+    phone: resolveDeliveryPhone(existing.phone, addresses.length ? "" : user.phone),
     region: sanitizeText(billing.region, 120) || existing.region || "",
     province: sanitizeText(billing.province, 120) || existing.province || "",
     city: sanitizeText(user.municipality, 120) || sanitizeText(billing.city, 120) || existing.city || "",
@@ -227,6 +227,7 @@ const syncDefaultAddressFromProfile = (user) => {
       existing.barangay ||
       "",
     street: street || sanitizeText(billing.street, 180) || existing.street || sanitizeText(user.address, 180),
+    postalCode: existing.postalCode || user.location?.address?.postalCode || "",
     isDefault: true,
   };
 
@@ -681,6 +682,8 @@ const listAddresses = async (req, res) => {
     addresses = req.authUser.addresses || [];
   }
 
+  addresses = withDeliveryPhones(addresses, req.authUser.phone);
+
   if (req.query?.resolveDeliveryBranch === "true") {
     const address = addresses.find((item) => item.isDefault) || addresses[0];
     const branch = address ? await resolveConfiguredBranch(address) : null;
@@ -715,7 +718,7 @@ const addAddress = async (req, res) => {
   await syncCustomerBranchFromDefault(user, nextAddresses);
 
   await user.save();
-  return res.status(201).json({ addresses: user.addresses });
+  return res.status(201).json({ addresses: withDeliveryPhones(user.addresses, user.phone) });
 };
 
 const updateAddress = async (req, res) => {
@@ -750,7 +753,7 @@ const updateAddress = async (req, res) => {
   await syncCustomerBranchFromDefault(user, nextAddresses);
 
   await user.save();
-  return res.json({ addresses: user.addresses });
+  return res.json({ addresses: withDeliveryPhones(user.addresses, user.phone) });
 };
 
 const deleteAddress = async (req, res) => {
@@ -770,7 +773,7 @@ const deleteAddress = async (req, res) => {
   syncPrimaryAddressFromDefault(user, nextAddresses);
   await syncCustomerBranchFromDefault(user, nextAddresses);
   await user.save();
-  return res.json({ addresses: user.addresses });
+  return res.json({ addresses: withDeliveryPhones(user.addresses, user.phone) });
 };
 
 const setDefaultAddress = async (req, res) => {
@@ -791,7 +794,7 @@ const setDefaultAddress = async (req, res) => {
   syncPrimaryAddressFromDefault(user, nextAddresses);
   await syncCustomerBranchFromDefault(user, nextAddresses);
   await user.save();
-  return res.json({ addresses: user.addresses });
+  return res.json({ addresses: withDeliveryPhones(user.addresses, user.phone) });
 };
 
 const updateSettings = async (req, res) => {

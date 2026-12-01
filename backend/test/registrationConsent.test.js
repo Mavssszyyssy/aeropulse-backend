@@ -6,6 +6,8 @@ const jwt = require('jsonwebtoken');
 const env = require('../src/config/env');
 const User = require('../src/models/User');
 const OtpRequest = require('../src/models/OtpRequest');
+const BranchCoverage = require('../src/models/BranchCoverage');
+const { clearBranchCoverageCache } = require('../src/services/branchCoverageService');
 const auth = require('../src/controllers/authController');
 const { LEGAL_VERSION, validateRegistrationConsent } = require('../src/domain/registrationConsent');
 const agreed = { version: LEGAL_VERSION, app: true, service: true, warranty: true, privacy: true };
@@ -31,6 +33,58 @@ test('registration persists server-stamped acceptance, ignoring forged timestamp
   assert.equal(saved.role,'customer');
   assert.equal(new User({}).legalConsent,undefined); // No invented acceptance for older accounts.
 });
+test('registration stores the delivery contact on the saved address and rejects invalid phone or ZIP', async (t) => {
+  const address = {
+    region: 'CALABARZON', province: 'Cavite', city: 'Bacoor', barangay: 'Molino I',
+    street: '539 Test Street', postalCode: '4102', phone: '+63 912-345-6789',
+  };
+  const register = async (overrides) => {
+    const res = response();
+    const deliveryAddress = { ...address, ...overrides };
+    if (deliveryAddress.phone === undefined) delete deliveryAddress.phone;
+    await auth.register({ body: { ...body(agreed), locations: [{ address: deliveryAddress }] } }, res);
+    return res;
+  };
+  let saved;
+  const create = t.mock.method(User, 'create', async (data) => {
+    saved = new User(data);
+    await saved.validate();
+    return saved;
+  });
+  t.mock.method(OtpRequest, 'deleteMany', async () => ({}));
+  t.mock.method(BranchCoverage, 'bulkWrite', async () => {});
+  t.mock.method(BranchCoverage, 'find', () => ({
+    select() { return this; }, sort() { return this; }, lean: async () => [],
+  }));
+  clearBranchCoverageCache();
+  t.after(clearBranchCoverageCache);
+
+  const badPhone = await register({ phone: 'abc09123456789' });
+  assert.equal(badPhone.statusCode, 400);
+  assert.match(badPhone.body.fields.phone, /delivery mobile number/);
+  const blankPhone = await register({ phone: '' });
+  assert.equal(blankPhone.statusCode, 400);
+  assert.match(blankPhone.body.fields.phone, /delivery mobile number/);
+  const missingZip = await register({ postalCode: '' });
+  assert.equal(missingZip.statusCode, 400);
+  assert.match(missingZip.body.fields.postalCode, /required/);
+  const badZip = await register({ postalCode: '1300' });
+  assert.equal(badZip.statusCode, 400);
+  assert.match(badZip.body.fields.postalCode, /does not match/);
+  assert.equal(create.mock.callCount(), 0);
+
+  const valid = await register({});
+  assert.equal(valid.statusCode, 200);
+  assert.equal(saved.addresses[0].phone, '09123456789');
+  assert.equal(saved.addresses[0].postalCode, '4102');
+  assert.equal(saved.addresses[0].isDefault, true);
+  assert.equal(saved.phone, undefined);
+
+  const legacyClient = await register({ phone: undefined, postalCode: '' });
+  assert.equal(legacyClient.statusCode, 200);
+  assert.equal(saved.addresses[0].phone, '');
+});
+
 test('offline mobile policies match web documents verbatim', () => {
   const root=path.join(__dirname,'../..');
   const web=fs.readFileSync(path.join(root,'front/src/domain/legalPolicies.js'),'utf8');

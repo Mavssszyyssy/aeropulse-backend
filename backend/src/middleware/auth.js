@@ -12,13 +12,14 @@ const { getBranchCoverage } = require("../services/branchCoverageService");
 const READ_AUTH_CACHE_TTL_MS = 5000;
 const readAuthCache = new Map();
 const invalidateAuthCache = (userId) => readAuthCache.delete(String(userId || ""));
-const readCachedUser = async (userId, requestMethod) => {
-  const canUseCache = ["GET", "HEAD"].includes(String(requestMethod || "").toUpperCase());
+const readCachedUser = async (userId, requestMethod, fresh) => {
+  const readRequest = ["GET", "HEAD"].includes(String(requestMethod || "").toUpperCase());
+  const canUseCache = readRequest && !fresh;
   const cacheKey = String(userId || "");
   // Writes must invalidate the short read cache before loading the user. This
   // lets an address/profile/branch update made in one browser be visible to a
   // second browser on its very next refresh.
-  if (!canUseCache) readAuthCache.delete(cacheKey);
+  if (!readRequest) readAuthCache.delete(cacheKey);
   const cached = canUseCache ? readAuthCache.get(cacheKey) : null;
   if (cached && cached.expiresAt > Date.now()) {
     // Security revocation must remain effective across serverless instances,
@@ -64,7 +65,10 @@ const authenticate = async (req, res, next, options = {}) => {
     if (payload.purpose || payload.recovery || !payload.sub || !payload.role) {
       return res.status(401).json({ message: "A verified sign-in session is required." });
     }
-    const user = await readCachedUser(payload.sub, req.method);
+    const requestPath = String(req.originalUrl || req.url).split("?")[0];
+    const freshDeliveryRead = requestPath === "/api/users/addresses"
+      || (requestPath === "/api/auth/me" && req.query?.fresh === "true");
+    const user = await readCachedUser(payload.sub, req.method, freshDeliveryRead);
     if (!user) {
       return res.status(401).json({ message: "Invalid token user" });
     }
@@ -77,7 +81,6 @@ const authenticate = async (req, res, next, options = {}) => {
     if (Number(payload.securityVersion || 0) !== Number(user.security?.sessionVersion || 0)) {
       return res.status(401).json({ message: "Your session has ended. Please sign in again." });
     }
-    const requestPath = String(req.originalUrl || req.url).split("?")[0];
     if (user.role === "technician" && user.isFirstLogin) {
       const setupPath = ["/api/auth/me", "/api/auth/logout", "/api/users/profile", "/api/users/profile/update", "/api/users/password"].includes(requestPath);
       if (!setupPath) return res.status(403).json({ message: "Complete technician account setup before accessing work orders." });

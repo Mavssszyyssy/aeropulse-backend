@@ -33,7 +33,7 @@ const registrationText = limitTextFields({
   delivery_instructions: [1000, "Delivery instructions"],
 });
 const registrationAddresses = limitTextFields(
-  { street: [180, "Street address"] },
+  { street: [180, "Street address"], phone: [32, "Delivery mobile number"], postalCode: [4, "ZIP code"] },
   body => Array.isArray(body?.locations) ? body.locations.map(location => location?.address) : [],
 );
 const recoveryText = limitTextFields({

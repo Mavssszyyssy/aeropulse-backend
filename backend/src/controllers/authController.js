@@ -57,7 +57,8 @@ const recordFailedLogin = async (user) => {
 
 const isReservedSharedDemoEmail = (email = "") => normalizeEmail(email) === SHARED_DEMO_EMAIL;
 const normalizeIdentifier = (value = "") => String(value).trim().toLowerCase();
-const { canonicalizePhMobile, isValidPhMobile } = require("../utils/phMobile");
+const { canonicalizePhMobile, isValidPhMobile, resolveDeliveryPhone, withDeliveryPhones } = require("../utils/phMobile");
+const { validatePostalCodeForAddress } = require("../utils/postalCodeValidation");
 const signRegistrationVerificationToken = ({ email = "" }) =>
   jwt.sign(
     {
@@ -349,6 +350,26 @@ const register = async (req, res) => {
 
     const consentError = validateRegistrationConsent(req.body.legalConsent);
     if (consentError) return res.status(400).json({ message: consentError });
+    if (!Array.isArray(locations) || locations.some((location) => !location?.address || typeof location.address !== "object" || Array.isArray(location.address))) {
+      return res.status(400).json({ message: "Choose or enter a valid delivery address." });
+    }
+    for (const { address: locationAddress } of locations) {
+      // Earlier signup clients omitted the delivery phone and could leave the ZIP code blank.
+      const includesDeliveryPhone = Object.hasOwn(locationAddress, "phone");
+      if (includesDeliveryPhone) {
+        if (!isValidPhMobile(locationAddress.phone)) {
+          const message = "Enter a Philippine delivery mobile number such as 09123456789 or +639123456789.";
+          return res.status(400).json({ message, fields: { phone: message } });
+        }
+        if (["region", "province", "city", "barangay", "street"].some((field) => !String(locationAddress[field] ?? "").trim())) {
+          return res.status(400).json({ message: "Complete the region, province, city, barangay, and street address." });
+        }
+      }
+      if (includesDeliveryPhone || String(locationAddress.postalCode ?? "").trim()) {
+        const message = validatePostalCodeForAddress(locationAddress);
+        if (message) return res.status(400).json({ message, fields: { postalCode: message } });
+      }
+    }
 
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(password, salt);
@@ -408,7 +429,7 @@ const register = async (req, res) => {
         label: `Location ${idx + 1}`,
         type: "home",
         name: `${firstName.value} ${lastName.value}`,
-        phone: normalizedPhone,
+        phone: resolveDeliveryPhone(loc.address.phone, normalizedPhone),
         isDefault: idx === 0,
       })),
       accountStatus: "active",
@@ -683,7 +704,11 @@ const me = async (req, res) => {
     req.authUser ||
     (req.user?.sub ? await User.findById(req.user.sub) : null);
   if (!user) return res.status(404).json({ message: "User not found" });
-  return res.json({ user: user.toJSON ? user.toJSON() : user });
+  const profile = user.toJSON ? user.toJSON() : user;
+  if (profile.role === "customer" && Array.isArray(profile.addresses)) {
+    return res.json({ user: { ...profile, addresses: withDeliveryPhones(profile.addresses, profile.phone) } });
+  }
+  return res.json({ user: profile });
 };
 
 const requestPasswordReset = async (req, res) => {

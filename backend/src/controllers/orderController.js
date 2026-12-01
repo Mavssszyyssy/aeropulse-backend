@@ -11,6 +11,7 @@ const Unit = require("../models/Unit");
 const mongoose = require("mongoose");
 const env = require("../config/env");
 const { validatePostalCodeForAddress } = require("../utils/postalCodeValidation");
+const { isValidPhMobile, resolveDeliveryPhone } = require("../utils/phMobile");
 const { calculateMaintenanceRecommendation } = require("../domain/ampMaintenanceService");
 const { resolveOrderPaymentStatus } = require("../domain/orderPayment");
 const { shouldActivateOrderTask } = require("../domain/orderTaskActivation");
@@ -225,20 +226,12 @@ const calculateOrderTotals = (items = [], branch = "") => {
   };
 };
 
-const normalizePhMobile = (value = "") => {
-  const digits = String(value || "").replace(/\D/g, "");
-  if (/^09\d{9}$/.test(digits)) return digits;
-  if (/^639\d{9}$/.test(digits)) return `0${digits.slice(2)}`;
-  if (/^9\d{9}$/.test(digits)) return `0${digits}`;
-  return digits;
-};
-
 const normalizePostalCode = (value = "") => {
   const text = String(value || "").trim();
   return /^\d{4}$/.test(text) ? text : "";
 };
 
-const normalizeAddress = (address = {}) => {
+const normalizeAddress = (address = {}, accountPhone) => {
   const rawStreet = String(
     address.street ||
       [
@@ -259,7 +252,7 @@ const normalizeAddress = (address = {}) => {
     label: String(address.label || "").trim(),
     type: String(address.type || "other").trim(),
     name: String(address.name || "").trim(),
-    phone: normalizePhMobile(address.phone),
+    phone: resolveDeliveryPhone(address.phone, accountPhone),
     street: rawStreet || rawAddress,
     barangay: String(address.barangay || address.submunicipality || "").trim(),
     city,
@@ -295,7 +288,7 @@ const isValidAddress = (address = {}) => {
     !address.street ||
     !address.postalCode
   ) return false;
-  if (!/^09\d{9}$/.test(normalizePhMobile(address.phone))) return false;
+  if (!isValidPhMobile(address.phone)) return false;
   if (validatePostalCodeForAddress(address)) return false;
   return true;
 };
@@ -303,7 +296,7 @@ const isValidAddress = (address = {}) => {
 const getAddressValidationMessage = (address = {}) => {
   if (!address.name) return "recipient name is missing";
   if (!address.phone) return "phone number is missing";
-  if (!/^09\d{9}$/.test(normalizePhMobile(address.phone))) {
+  if (!isValidPhMobile(address.phone)) {
     return "phone number must be a valid Philippine mobile number";
   }
   if (!address.street) return "street or full address is missing";
@@ -324,7 +317,7 @@ const ensureOrderAddress = (address = {}, user = {}) => {
   return {
     ...normalized,
     name: normalized.name || customerName || user.email || "Customer",
-    phone: normalizePhMobile(normalized.phone || user.phone || ""),
+    phone: resolveDeliveryPhone(normalized.phone, user.phone),
     street: normalized.street || String(user.address || "").trim(),
     barangay: normalized.barangay || "",
     city: normalized.city || "",
@@ -2471,7 +2464,7 @@ const createOrder = async (req, res) => {
     paymentReturnTarget || returnTarget || clientType || platform,
   );
   const savedAddresses = Array.isArray(user.addresses)
-    ? user.addresses.map((item) => normalizeAddress(item))
+    ? user.addresses.map((item) => normalizeAddress(item, user.phone))
     : [];
   const userProfileAddress = user.billingAddress?.toObject?.() || user.billingAddress || {};
   const userLocationAddress =
@@ -2493,21 +2486,15 @@ const createOrder = async (req, res) => {
     phone: user.phone || "",
   });
 
-  const normalizedAddress = ensureOrderAddress((() => {
-    const requestedId = String(
-      addressId || address.id || address._id || "",
-    ).trim();
-    if (requestedId) {
-      const matchedById = savedAddresses.find(
-        (item) => String(item._id || "") === requestedId,
-      );
-      if (matchedById) {
-        // A selected saved address is authoritative. Client profile data can
-        // be stale after the customer edits their address in another session.
-        if (isValidAddress(matchedById)) return matchedById;
-      }
-    }
-
+  const requestedId = String(addressId || address.id || address._id || "").trim();
+  const selectedSavedAddress = requestedId ? savedAddresses.find((item) => item._id === requestedId) : null;
+  if (requestedId && !selectedSavedAddress) {
+    return res.status(400).json({
+      message: "That saved address is no longer available. Select another delivery address for this order.",
+      code: "DELIVERY_ADDRESS_REQUIRED",
+    });
+  }
+  const normalizedAddress = selectedSavedAddress || ensureOrderAddress((() => {
     if (isValidAddress(payloadAddress)) return payloadAddress;
 
     if (savedAddresses.length > 0) {
@@ -2532,11 +2519,6 @@ const createOrder = async (req, res) => {
 
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ message: "Order items are required." });
-  }
-  try {
-    await ensureSampleInventory();
-  } catch (error) {
-    console.error("Failed to prepare product inventory for order:", error);
   }
   if (!isValidAddress(normalizedAddress)) {
     return res.status(400).json({
@@ -2565,6 +2547,11 @@ const createOrder = async (req, res) => {
       422,
       "This delivery address is outside the configured service areas. Please select a covered address.",
     );
+  }
+  try {
+    await ensureSampleInventory();
+  } catch (error) {
+    console.error("Failed to prepare product inventory for order:", error);
   }
   const assignedTechnician = preferredBranch
     ? `${preferredBranch} Technician Team`

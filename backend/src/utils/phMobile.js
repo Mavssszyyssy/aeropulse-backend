@@ -10,4 +10,15 @@ const canonicalizePhMobile = (value = "") => {
   return digits;
 };
 const isValidPhMobile = (value) => /^09\d{9}$/.test(canonicalizePhMobile(value));
-module.exports = { canonicalizePhMobile, isValidPhMobile };
+const resolveDeliveryPhone = (addressPhone, accountPhone) => {
+  const savedPhone = String(addressPhone ?? "").trim();
+  if (savedPhone) return canonicalizePhMobile(savedPhone) || savedPhone;
+  return isValidPhMobile(accountPhone) ? canonicalizePhMobile(accountPhone) : "";
+};
+
+const withDeliveryPhones = (addresses, accountPhone) => addresses.map((address) => {
+  const phone = resolveDeliveryPhone(address.phone, accountPhone);
+  return phone === (address.phone ?? "") ? address : { ...(address.toObject?.() || address), phone };
+});
+
+module.exports = { canonicalizePhMobile, isValidPhMobile, resolveDeliveryPhone, withDeliveryPhones };
