@@ -19,6 +19,9 @@ const createRestockOrder = async (req, res) => {
   if (!supplier?.name || !branches?.length || !products?.length) {
     return res.status(400).json({ message: "Supplier, branches, and products are required" });
   }
+  if (supplier?.phone && (typeof supplier.phone !== "string" || !/^\+?[\d ()-]{1,30}$/.test(supplier.phone.trim()))) {
+    return res.status(400).json({ message: "Supplier phone may contain digits and standard phone formatting characters only." });
+  }
   if (!Array.isArray(products) || products.some((entry) => parsePositiveWholeQuantity(entry?.quantity) === null)) {
     return res.status(400).json({ message: "Each restock quantity must be a positive whole number within the supported range." });
   }

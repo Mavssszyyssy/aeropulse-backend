@@ -18,7 +18,7 @@ for (const [name, action] of [['requestOtp', 'register_phone'], ['verifyOtp', 'r
     const lookup = t.mock.method(User, 'findOne', () => { throw new Error('Must not query accounts'); });
     const otp = t.mock.method(OtpRequest, 'findOne', () => { throw new Error('Must not query OTPs'); });
     const res = response();
-    await auth[name]({ body: { action, channel: 'sms', phone: '09123456789', identifier: '09123456789', code: '123456', newPassword: 'Saffron window orbit trampoline7!' } }, res);
+    await auth[name]({ body: { action, channel: 'sms', phone: '09123456789', identifier: '09123456789', code: '123456', newPassword: 'PlanetVelvet7DriftCopper#' } }, res);
     assert.equal(res.statusCode, 400);
     assert.equal(lookup.mock.callCount(), 0);
     assert.equal(otp.mock.callCount(), 0);
@@ -28,7 +28,7 @@ for (const [name, action] of [['requestOtp', 'register_phone'], ['verifyOtp', 'r
 test('a phone-only session or signed SMS proof cannot register a customer', async () => {
   const token = jwt.sign({ purpose: 'registration_verification', phone: '09123456789' }, env.jwtSecret);
   const res = response();
-  await auth.register({ body: { name_first: 'Ana', name_last: 'Santos', email: 'customer@gmail.com', phone: '09123456789', password: 'Saffron window orbit trampoline7!', registrationVerificationToken: token }, session: { registrationProgress: { formData: { phoneVerified: true, phone: '09123456789' } } } }, res);
+  await auth.register({ body: { name_first: 'Ana', name_last: 'Santos', email: 'customer@gmail.com', phone: '09123456789', password: 'PlanetVelvet7DriftCopper#', registrationVerificationToken: token }, session: { registrationProgress: { formData: { phoneVerified: true, phone: '09123456789' } } } }, res);
   assert.equal(res.statusCode, 403);
   assert.match(res.body.message, /Verify your email/);
 });

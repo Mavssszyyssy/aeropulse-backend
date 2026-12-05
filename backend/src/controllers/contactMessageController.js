@@ -2,7 +2,7 @@ const crypto = require("crypto");
 const ContactMessage = require("../models/ContactMessage");
 const User = require("../models/User");
 const { buildOperationalContactFilter } = require("../domain/operationalContactMessages");
-const { validateContactInquiry, validateContactReply, validateContactName } = require("../domain/contactInquiryValidation");
+const { validateContactInquiry, validateContactReply, validateContactName, validateContactPhone } = require("../domain/contactInquiryValidation");
 const { resolvePreferredBranch } = require("../domain/branchRouting");
 const {
   createDedupedNotification,
@@ -68,6 +68,10 @@ const createContactMessage = async (req, res) => {
     const customerName = payload.customerName ?? displayName(user);
     const nameError = validateContactName(customerName);
     if (nameError) return res.status(400).json({ message: nameError });
+    const submittedPhoneValue = payload.phone ?? "";
+    const phoneError = validateContactPhone(submittedPhoneValue);
+    if (phoneError) return res.status(400).json({ message: phoneError });
+    const submittedPhone = clean(submittedPhoneValue, 30);
     const subject = payload.subject.trim().replace(/\s+/g, " ");
     const message = payload.message.trim().replace(/\s+/g, " ");
     const submittedEmail = clean(req.body.email, 180) || clean(user.email, 180);
@@ -91,7 +95,7 @@ const createContactMessage = async (req, res) => {
       customer: user._id,
       customerName: customerName.trim().replace(/\s+/g, " "),
       email: emailValidation.email,
-      phone: clean(req.body.phone, 30) || clean(user.phone, 30),
+      phone: submittedPhone || clean(user.phone, 30),
       category,
       subject,
       message,

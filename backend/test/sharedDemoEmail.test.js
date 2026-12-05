@@ -295,7 +295,7 @@ test("shared demo email password reset remains bound to the selected account ID"
       identifier: SHARED_DEMO_EMAIL,
       accountLoginId: "tech.cavite.carl",
       code,
-      newPassword: "Planet velvet 7 drift copper#",
+      newPassword: "PlanetVelvet7DriftCopper#",
       channel: "email",
     },
   }, res);
@@ -309,7 +309,7 @@ test("shared demo email password reset remains bound to the selected account ID"
 test("password recovery rejects a weak password and reuse without changing the account", async (t) => {
   const code = "654321";
   const account = fixture(SHARED_DEMO_ACCOUNTS.find(({ accountKey }) => accountKey === "tech.cavite.carl"), {
-    passwordHash: await bcrypt.hash("Woven meadow quartz sailboat9!", 4),
+    passwordHash: await bcrypt.hash("WovenMeadowQuartzSailboat9!", 4),
     name: "Cameron Fieldwork",
     security: { sessionVersion: 2 },
   });
@@ -340,7 +340,7 @@ test("password recovery rejects a weak password and reuse without changing the a
   assert.match(personal.body.fields.newPassword, /username/i);
 
   const reused = response();
-  await resetPasswordWithCode({ body: { ...body, newPassword: "Woven meadow quartz sailboat9!" } }, reused);
+  await resetPasswordWithCode({ body: { ...body, newPassword: "WovenMeadowQuartzSailboat9!" } }, reused);
   assert.equal(reused.statusCode, 400);
   assert.match(reused.body.message, /different from your current password/i);
   assert.equal(account.passwordHash, originalHash);
@@ -349,7 +349,7 @@ test("password recovery rejects a weak password and reuse without changing the a
   assert.equal(consume.mock.callCount(), 0);
 
   const corrected = response();
-  await resetPasswordWithCode({ body: { ...body, newPassword: "Planet velvet 7 drift copper#" } }, corrected);
+  await resetPasswordWithCode({ body: { ...body, newPassword: "PlanetVelvet7DriftCopper#" } }, corrected);
   assert.equal(corrected.statusCode, 200);
   assert.equal(consume.mock.callCount(), 1);
   assert.equal(account.save.mock.callCount(), 1);

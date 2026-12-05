@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { assessPassword, getPasswordIdentity } = require("../src/domain/passwordStrength");
+const { assessPassword, getPasswordIdentity, sanitizePasswordInput } = require("../src/domain/passwordStrength");
 
 test("rejects account identifiers, predictable passwords, and byte overflow", () => {
   const identity = getPasswordIdentity({ alias: "River.Customer", email: "contact.user@example.com", name_first: "María", name_last: "Santos" });
@@ -18,10 +18,12 @@ test("rejects account identifiers, predictable passwords, and byte overflow", ()
   assert.match(assessPassword("é".repeat(37)).error, /72 bytes/);
 });
 
-test("accepts memorable passphrases and long generated passwords", () => {
+test("accepts strong passwords without spaces and long generated passwords", () => {
   const generated = "n8%Wf4@j7*Qm9-yL!wxYyPXrd+cJz9Q7NfYFsqXChsux5k6CNpLut#2@Hx^mwSXc";
-  assert.equal(assessPassword("Planet velvet 7 drift copper#").error, "");
-  assert.equal(assessPassword("Nüage plissé écume cristal3!").error, "");
+  assert.equal(assessPassword("PlanetVelvet7DriftCopper#").error, "");
+  assert.equal(assessPassword("NüagePlisséÉcumeCristal3!").error, "");
+  assert.match(assessPassword("Planet velvet 7 drift copper#").error, /spaces/);
+  assert.equal(sanitizePasswordInput("Planet velvet 7 drift copper#", "OldPass123!"), "OldPass123!");
   assert.equal(assessPassword(generated).label, "Excellent");
   assert.equal(assessPassword(generated.padEnd(72, "a")).error, "");
   assert.match(assessPassword(generated.padEnd(73, "a")).error, /72 bytes/);
@@ -31,7 +33,7 @@ test("requires each character type and accepts an unpredictable eight-character 
   assert.match(assessPassword("f9#qp4$m").error, /uppercase/);
   assert.match(assessPassword("F9#QP4$M").error, /lowercase/);
   assert.match(assessPassword("fw#Qpz$m").error, /number/);
-  assert.match(assessPassword("f9 Qp4 m").error, /symbol/);
+  assert.match(assessPassword("f9Qp4rmA").error, /symbol/);
   assert.match(assessPassword("Password1!").error, /common/);
   assert.deepEqual(assessPassword("f9#Qp4$m"), { score: 3, label: "Strong", error: "" });
 });

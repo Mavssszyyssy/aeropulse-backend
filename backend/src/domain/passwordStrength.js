@@ -4,7 +4,7 @@ const PASSWORD_MIN_LENGTH = 8;
 const PASSWORD_MAX_BYTES = 72;
 const PASSWORD_INPUT_MAX_LENGTH = 128;
 const MIN_PASSWORD_GUESSES = 100_000_000;
-const PASSWORD_HINT = "Use at least 8 characters with an uppercase letter, a lowercase letter, a number, and a symbol.";
+const PASSWORD_HINT = "Use at least 8 characters with an uppercase letter, a lowercase letter, a number, and a symbol. Do not use spaces.";
 const CHARACTER_RULES = [
   [/\p{Lu}/u, "Add an uppercase letter (A–Z)."],
   [/\p{Ll}/u, "Add a lowercase letter (a–z)."],
@@ -15,6 +15,7 @@ const PASSWORD_IDENTITY_ERROR = "Choose a password unrelated to your username, n
 const PASSWORD_COMMON_ERROR = "This password is common or easy to guess. Try several unrelated words or a generated password.";
 const SERVICE_NAMES = ["cold air", "coldair", "coldairact", "aeropulse"];
 const COMMON_PHRASES = new Set(["correcthorsebatterystaple", "password", "passwordpassword", "password123password123", "letmein", "qwerty", "iloveyou"]);
+const EMOJI_OR_SEQUENCE = /[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}\uFE0F\u200D\u20E3]/u;
 
 const normalizeIdentity = (value) => value.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const withoutEdgeDigits = (value) => value.replace(/^\p{N}+|\p{N}+$/gu, "");
@@ -34,6 +35,22 @@ function utf8Length(value) {
   return bytes;
 }
 
+function containsNoncharacter(value) {
+  for (const character of value) {
+    const point = character.codePointAt(0);
+    if ((point >= 0xfdd0 && point <= 0xfdef) || (point & 0xffff) >= 0xfffe || (point >= 0xd800 && point <= 0xdfff)) return true;
+  }
+  return false;
+}
+
+function sanitizePasswordInput(value = "", previousValue = "") {
+  const candidate = String(value ?? "");
+  if (/\s/u.test(candidate) || EMOJI_OR_SEQUENCE.test(candidate) || containsNoncharacter(candidate) || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(candidate)) {
+    return String(previousValue ?? "");
+  }
+  return candidate;
+}
+
 function weakAdvice(sequence) {
   if (sequence.some(({ pattern }) => pattern === "repeat")) return "Avoid repeated characters or words. Try several unrelated words.";
   if (sequence.some(({ pattern }) => pattern === "spatial" || pattern === "sequence" || pattern === "date")) {
@@ -48,7 +65,9 @@ function assessPassword(value, identity = []) {
   if (value.length > PASSWORD_INPUT_MAX_LENGTH || utf8Length(value) > PASSWORD_MAX_BYTES) {
     return rejected("Password exceeds 72 bytes. Shorten it or use fewer accented letters and emoji.");
   }
-  if (/[\p{Cc}\p{Cs}]/u.test(value)) return rejected("Remove line breaks and control characters from your password.");
+  if (/\s/u.test(value)) return rejected("Passwords cannot contain spaces, tabs, or line breaks.");
+  if (EMOJI_OR_SEQUENCE.test(value)) return rejected("Emojis are not allowed in passwords. Use a regular symbol such as !, @, or #.");
+  if (containsNoncharacter(value) || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(value)) return rejected("Remove unsupported or invisible characters from your password.");
 
   const identifiers = [...identity, ...SERVICE_NAMES].filter((part) => typeof part === "string" && part.trim())
     .map((part) => part.split("@")[0].trim());
@@ -82,5 +101,6 @@ module.exports = {
   PASSWORD_HINT,
   assessPassword,
   getPasswordIdentity,
+  sanitizePasswordInput,
   validateAccountPassword,
 };

@@ -35,13 +35,13 @@ test('technician alias cannot shadow another account username', async (t) => {
 test('shared phone parsing does not allow invalid customer identities or make phone mandatory at signup', async () => {
   for (const phone of ['abc09123456789', '091234567890', '+659123456789']) {
     const res = response();
-    await register({ body: { name_first: 'Ana', name_last: 'Santos', email: 'fixture@gmail.com', password: 'Saffron window orbit trampoline7!', phone } }, res);
+    await register({ body: { name_first: 'Ana', name_last: 'Santos', email: 'fixture@gmail.com', password: 'PlanetVelvet7DriftCopper#', phone } }, res);
     assert.equal(res.statusCode, 400);
     assert.match(res.body.message, /mobile number/);
   }
   for (const phone of ['', undefined, '09123456789', '+63 912 345 6789']) {
     const res = response();
-    await register({ body: { name_first: 'Ana', name_last: 'Santos', email: 'fixture@gmail.com', password: 'Saffron window orbit trampoline7!', phone } }, res);
+    await register({ body: { name_first: 'Ana', name_last: 'Santos', email: 'fixture@gmail.com', password: 'PlanetVelvet7DriftCopper#', phone } }, res);
     assert.equal(res.statusCode, 403); // passes optional-phone validation, still requires email verification
     assert.match(res.body.message, /Verify your email/);
   }
@@ -53,7 +53,7 @@ test('setup cannot bypass the required contact number', async (t) => {
     const save = t.mock.method(user, 'save', async () => user);
     t.mock.method(User, 'findOne', () => ({ select: async () => null }));
     const res = response();
-    await changePassword({ authUser: user, body: { newPassword: 'Planet velvet 7 drift copper#', phone } }, res);
+    await changePassword({ authUser: user, body: { newPassword: 'PlanetVelvet7DriftCopper#', phone } }, res);
     assert.equal(res.statusCode, 400, `Rejected ${String(phone)}`);
     assert.equal(save.mock.callCount(), 0);
     assert.equal(user.isFirstLogin, true);
@@ -111,7 +111,7 @@ test('phone save conflicts return a useful error rather than an internal server 
   t.mock.method(User, 'findOne', () => ({ select: async () => null }));
   t.mock.method(user, 'save', async () => { throw Object.assign(new Error('duplicate'), { code: 11000, keyPattern: { phone: 1 } }); });
   const res = response();
-  await changePassword({ authUser: user, body: { newPassword: 'Planet velvet 7 drift copper#', phone: '09123456789' } }, res);
+  await changePassword({ authUser: user, body: { newPassword: 'PlanetVelvet7DriftCopper#', phone: '09123456789' } }, res);
   assert.equal(res.statusCode, 409);
   assert.match(res.body.message, /mobile number.*already exists/i);
 });
@@ -132,7 +132,7 @@ test('all supported phone formats complete setup with one canonical identity', a
     t.mock.method(user, 'save', async () => user);
     t.mock.method(User, 'findOne', () => ({ select: async () => null }));
     const res = response();
-    await changePassword({ authUser: user, body: { newPassword: 'Planet velvet 7 drift copper#', phone } }, res);
+    await changePassword({ authUser: user, body: { newPassword: 'PlanetVelvet7DriftCopper#', phone } }, res);
     assert.equal(res.statusCode, 200, phone);
     assert.equal(user.phone, '09123456789');
     assert.equal(user.isFirstLogin, false);

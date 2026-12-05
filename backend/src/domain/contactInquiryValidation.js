@@ -4,6 +4,7 @@ const SUBJECT_MAX_WORDS = 12;
 const MESSAGE_MAX_CHARACTERS = 1000;
 const MESSAGE_MAX_WORDS = 150;
 const CONTACT_NAME_MAX_CHARACTERS = 60;
+const CONTACT_PHONE_MAX_CHARACTERS = 30;
 
 const wordsOf = (text) => text.normalize("NFKC").replace(/\p{Cf}/gu, "")
   .match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:[-'’][\p{L}\p{N}][\p{L}\p{M}\p{N}]*)*/gu) || [];
@@ -49,9 +50,21 @@ function validateContactName(value) {
   if (value.length > CONTACT_NAME_MAX_CHARACTERS) return "Name must be 60 characters or fewer.";
   const text = value.normalize("NFKC").trim().replace(/\s+/g, " ");
   const namePart = /^[\p{L}\p{M}]+(?:[’'-][\p{L}\p{M}]+)*\.?$/u;
-  if (!text.split(" ").every((part) => namePart.test(part)) || !hasInquiryContent(wordsOf(text))) {
+  if (/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value) || /[^\S ]| {2,}/u.test(value.trim())
+    || !text.split(" ").every((part) => namePart.test(part)) || !hasInquiryContent(wordsOf(text))) {
     return "Enter your name using letters, spaces, apostrophes, periods, or hyphens. Avoid repeated or placeholder text.";
   }
+  return "";
+}
+
+function validateContactPhone(value) {
+  if (value === undefined || value === null || String(value).trim() === "") return "";
+  if (typeof value !== "string" || value.length > CONTACT_PHONE_MAX_CHARACTERS || !/^\+?[\d ()-]+$/.test(value.trim())) {
+    return "Phone number may contain digits and phone formatting characters only.";
+  }
+  const digits = value.replace(/\D/g, "");
+  const local = digits.startsWith("639") && digits.length === 12 ? `09${digits.slice(3)}` : digits.startsWith("9") && digits.length === 10 ? `0${digits}` : digits;
+  if (!/^09\d{9}$/.test(local)) return "Enter a valid Philippine mobile number such as 09123456789 or +639123456789.";
   return "";
 }
 
@@ -92,8 +105,10 @@ module.exports = {
   MESSAGE_MAX_CHARACTERS,
   MESSAGE_MAX_WORDS,
   CONTACT_NAME_MAX_CHARACTERS,
+  CONTACT_PHONE_MAX_CHARACTERS,
   countInquiryWords,
   validateContactInquiry,
+  validateContactPhone,
   validateContactReply,
   validateContactName,
 };

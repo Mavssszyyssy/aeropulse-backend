@@ -7,10 +7,10 @@ const response = () => ({ statusCode: 200, status(code) { this.statusCode = code
 
 test('first-time setup must actually replace the initial password', async (t) => {
   const user = new User({ name_first: 'Test', name_last: 'Technician', role: 'technician', isFirstLogin: true });
-  user.passwordHash = await bcrypt.hash('Woven meadow quartz sailboat9!', 4);
+  user.passwordHash = await bcrypt.hash('WovenMeadowQuartzSailboat9!', 4);
   const save = t.mock.method(user, 'save', async () => user);
   const res = response();
-  await changePassword({ authUser: user, body: { newPassword: 'Woven meadow quartz sailboat9!' } }, res);
+  await changePassword({ authUser: user, body: { newPassword: 'WovenMeadowQuartzSailboat9!' } }, res);
   assert.equal(res.statusCode, 400);
   assert.match(res.body.message, /different/i);
   assert.equal(user.isFirstLogin, true);
@@ -19,26 +19,26 @@ test('first-time setup must actually replace the initial password', async (t) =>
 
 test('invalid or conflicting contact numbers cannot partly change a technician password', async (t) => {
   const user = new User({ name_first: 'Test', name_last: 'Technician', role: 'technician', isFirstLogin: true });
-  user.passwordHash = await bcrypt.hash('Woven meadow quartz sailboat9!', 4);
+  user.passwordHash = await bcrypt.hash('WovenMeadowQuartzSailboat9!', 4);
   const originalHash = user.passwordHash;
   const save = t.mock.method(user, 'save', async () => user);
   const invalid = response();
-  await changePassword({ authUser: user, body: { phone: '123', newPassword: 'Planet velvet 7 drift copper#' } }, invalid);
+  await changePassword({ authUser: user, body: { phone: '123', newPassword: 'PlanetVelvet7DriftCopper#' } }, invalid);
   assert.equal(invalid.statusCode, 400);
   const find = t.mock.method(User, 'findOne', () => ({ select: async () => ({ _id: 'another-user' }) }));
   const conflict = response();
-  await changePassword({ authUser: user, body: { phone: '09123456789', newPassword: 'Planet velvet 7 drift copper#' } }, conflict);
+  await changePassword({ authUser: user, body: { phone: '09123456789', newPassword: 'PlanetVelvet7DriftCopper#' } }, conflict);
   assert.equal(conflict.statusCode, 409);
   assert.equal(user.passwordHash, originalHash);
   assert.equal(user.isFirstLogin, true);
   assert.equal(save.mock.callCount(), 0);
   find.mock.mockImplementation(() => ({ select: async () => null }));
   const corrected = response();
-  await changePassword({ authUser: user, body: { phone: '+639123456789', newPassword: 'Planet velvet 7 drift copper#' } }, corrected);
+  await changePassword({ authUser: user, body: { phone: '+639123456789', newPassword: 'PlanetVelvet7DriftCopper#' } }, corrected);
   assert.equal(corrected.statusCode, 200);
   assert.equal(user.phone, '09123456789');
   assert.equal(user.isFirstLogin, false);
-  assert.ok(await bcrypt.compare('Planet velvet 7 drift copper#', user.passwordHash));
+  assert.ok(await bcrypt.compare('PlanetVelvet7DriftCopper#', user.passwordHash));
 });
 
 test('technician first password change completes setup while preserving email verification sign-in', async (t) => {
@@ -48,11 +48,11 @@ test('technician first password change completes setup while preserving email ve
   t.mock.method(User, 'findOne', () => ({ select: async () => null }));
   t.mock.method(user, 'save', async () => user);
   const res = response();
-  await changePassword({ authUser: user, body: { newPassword: 'Planet velvet 7 drift copper#' } }, res);
+  await changePassword({ authUser: user, body: { newPassword: 'PlanetVelvet7DriftCopper#' } }, res);
   assert.equal(res.statusCode, 200);
   assert.equal(user.isFirstLogin, false);
   assert.ok(user.technicianOnboardedAt);
-  assert.ok(await bcrypt.compare('Planet velvet 7 drift copper#', user.passwordHash));
+  assert.ok(await bcrypt.compare('PlanetVelvet7DriftCopper#', user.passwordHash));
   assert.equal(await bcrypt.compare('cavite.test', user.passwordHash), false);
 });
 
@@ -77,20 +77,20 @@ test('technician profile password change requires current password and persists 
   user.passwordHash = await bcrypt.hash('OldPass123!', 4);
   t.mock.method(user, 'save', async () => user);
   const missing = response();
-  await changePassword({ authUser: user, body: { newPassword: 'Planet velvet 7 drift copper#' } }, missing);
+  await changePassword({ authUser: user, body: { newPassword: 'PlanetVelvet7DriftCopper#' } }, missing);
   assert.equal(missing.statusCode, 400);
   const wrong = response();
-  await changePassword({ authUser: user, body: { currentPassword: 'wrong', newPassword: 'Planet velvet 7 drift copper#' } }, wrong);
+  await changePassword({ authUser: user, body: { currentPassword: 'wrong', newPassword: 'PlanetVelvet7DriftCopper#' } }, wrong);
   assert.equal(wrong.statusCode, 400);
   const reused = response();
   await changePassword({ authUser: user, body: { currentPassword: 'OldPass123!', newPassword: 'OldPass123!' } }, reused);
   assert.equal(reused.statusCode, 400);
   const valid = response();
-  await changePassword({ authUser: user, body: { currentPassword: 'OldPass123!', newPassword: 'Planet velvet 7 drift copper#' } }, valid);
+  await changePassword({ authUser: user, body: { currentPassword: 'OldPass123!', newPassword: 'PlanetVelvet7DriftCopper#' } }, valid);
   assert.equal(valid.statusCode, 200);
   assert.equal(user.security.sessionVersion, 1);
   assert.equal(typeof valid.body.token, 'string');
-  assert.ok(await bcrypt.compare('Planet velvet 7 drift copper#', user.passwordHash));
+  assert.ok(await bcrypt.compare('PlanetVelvet7DriftCopper#', user.passwordHash));
   assert.equal(await bcrypt.compare('OldPass123!', user.passwordHash), false);
 });
 
@@ -99,13 +99,13 @@ test('administrator password change rejects a wrong current password and rotates
   user.passwordHash = await bcrypt.hash('OldPass123!', 4);
   const save = t.mock.method(user, 'save', async () => user);
   const wrong = response();
-  await changePassword({ authUser: user, body: { currentPassword: 'invalid', newPassword: 'Planet velvet 7 drift copper#' } }, wrong);
+  await changePassword({ authUser: user, body: { currentPassword: 'invalid', newPassword: 'PlanetVelvet7DriftCopper#' } }, wrong);
   assert.equal(wrong.statusCode, 400);
   assert.equal(save.mock.callCount(), 0);
   const valid = response();
-  await changePassword({ authUser: user, body: { currentPassword: 'OldPass123!', newPassword: 'Planet velvet 7 drift copper#' } }, valid);
+  await changePassword({ authUser: user, body: { currentPassword: 'OldPass123!', newPassword: 'PlanetVelvet7DriftCopper#' } }, valid);
   assert.equal(valid.statusCode, 200);
   assert.equal(user.security.sessionVersion, 1);
   assert.ok(valid.body.token);
-  assert.ok(await bcrypt.compare('Planet velvet 7 drift copper#', user.passwordHash));
+  assert.ok(await bcrypt.compare('PlanetVelvet7DriftCopper#', user.passwordHash));
 });

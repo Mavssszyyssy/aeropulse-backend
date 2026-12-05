@@ -2,6 +2,8 @@
 // Human text is checked by field purpose. Credentials, searches, identifiers,
 // measured values, enums, URLs and uploaded evidence are never spell-checked.
 const TEXT_API_ROOTS = ["auth", "users", "system-settings", "dashboard", "products", "reorders", "service-requests", "orders", "notifications", "tasks", "inventory-change-requests", "restock-orders", "reports", "ai", "amp", "predictions", "parts-requests", "warranties", "branches", "contact-messages"];
+const PHONE_FIELD_KEYS = new Set(["phone", "mobile", "telephone", "telephone_number", "contactphone", "supplierphone", "deliveryphone", "phonenumber", "mobilenumber", "contact_number", "contact_phone", "supplier_phone", "delivery_phone", "mobile_phone", "phone_number", "mobile_number", "delivery_mobile_number"]);
+const PASSWORD_FIELD_KEYS = new Set(["password", "currentPassword", "newPassword", "confirmPassword"]);
 const COMMON_TEXT_FIELDS = {
   title: [160, "Title", "label"], description: [1000, "Description", "note"],
   notes: [1000, "Notes", "note"], note: [1000, "Note", "note"],
@@ -42,6 +44,24 @@ const LOCATION_ABBREVIATIONS = new Set(["bgh", "bps", "dps", "km", "lt", "mrr", 
 const SHORT_NAMES = new Set(["ng", "sy", "dy", "uy", "ty", "ly", "my", "vy", "jr", "sr"]);
 const NAME_SUFFIXES = new Set(["jr", "sr", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "phd", "edd", "md", "do", "dds", "dmd", "dvm", "rn", "cpa", "esq", "jd", "pe", "engr", "ree", "rme", "mba", "msc"]);
 const wordTokens = (text) => text.normalize("NFKC").replace(/\p{Cf}/gu, "").match(/[\p{L}\p{N}]+(?:[’'/-][\p{L}\p{N}]+)*/gu) || [];
+const EMOJI_OR_SEQUENCE = /[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}\uFE0F\u200D\u20E3]/u;
+
+function containsNoncharacter(value) {
+  for (const character of value) {
+    const point = character.codePointAt(0);
+    if ((point >= 0xfdd0 && point <= 0xfdef) || (point & 0xffff) >= 0xfffe || (point >= 0xd800 && point <= 0xdfff)) return true;
+  }
+  return false;
+}
+
+function sanitizeUnsupportedTextInput(value = "", previousValue = "", { multiline = false } = {}) {
+  const candidate = String(value ?? "");
+  const controlCharacters = multiline ? /[\p{Cc}]/u.test(candidate.replace(/[\n\r]/g, "")) : /[\p{Cc}]/u.test(candidate);
+  if (containsNoncharacter(candidate) || EMOJI_OR_SEQUENCE.test(candidate) || /[\p{Cf}\p{Cs}]/u.test(candidate) || controlCharacters) {
+    return String(previousValue ?? "");
+  }
+  return candidate;
+}
 
 function mechanicalWord(word, kind) {
   if (!/^[a-z0-9’'/-]+$/i.test(word)) return false;
@@ -63,6 +83,9 @@ function validateHumanText(value, { max = 1000, label = "Text", kind = "note", m
   if (value === undefined || value === null || value === "") return ""; // Requiredness belongs to the owning form/domain.
   if (typeof value !== "string") return `${label} must be text.`;
   if (value.length > max) return `${label} must be ${max} characters or fewer.`;
+  if (containsNoncharacter(value) || EMOJI_OR_SEQUENCE.test(value) || /[\p{Cf}\p{Cs}]/u.test(value) || /[\p{Cc}]/u.test(value.replace(/[\n\r]/g, ""))) {
+    return `${label}: remove emojis and unsupported control characters.`;
+  }
   const text = value.normalize("NFKC").replace(/\p{Cf}/gu, "").trim();
   if (!text) return `${label}: enter meaningful text.`;
   if (kind === "identifier") return /^[\p{L}\p{M}\p{N} .,_/'’:+#()\-]+$/u.test(text) ? "" : `${label}: enter a valid unit, model, or reference value.`;
@@ -70,6 +93,7 @@ function validateHumanText(value, { max = 1000, label = "Text", kind = "note", m
   if (words.length > maxWords) return `${label} must be ${maxWords} words or fewer.`;
   const invalid = () => `${label}: enter meaningful text. Avoid random letters, placeholders, or repeated text.`;
   if (kind === "person") {
+    if (/[^\S ]| {2,}/u.test(text)) return `${label} may use single spaces between name parts.`;
     if (text.length < 2 || !text.split(/\s+/).every((part) => /^[\p{L}\p{M}]+(?:[’'-][\p{L}\p{M}]+)*\.?$/u.test(part))) return invalid();
   }
   if (/^(?:lorem[ -]+ipsum|dolor sit amet|consectetur adipiscing)|^(?:test(?:ing)?|dummy|sample|placeholder)(?:\s+(?:only|text|name|message|data))*[.!]?$/i.test(text)) return invalid();
@@ -126,6 +150,14 @@ function validateTextRequest(route, method, body, { validateLocation } = {}) {
       // Immutable historical log entries are checked against the saved log by
       // changedServiceLogTextError. Chat history is context, not a new message.
       if (["serviceLogs", "timeline", "history", "messages", "photo", "photos", "beforePhotos", "afterPhotos", "attachments", "files", "images"].includes(key)) continue;
+      if (PHONE_FIELD_KEYS.has(key.toLowerCase()) && entry !== undefined && entry !== null && entry !== ""
+        && (typeof entry !== "string" || !/^\+?[\d ()-]+$/.test(entry.trim()))) {
+        return { field, message: "Phone number may contain digits and standard phone formatting characters only." };
+      }
+      if (typeof entry === "string" && entry && !PASSWORD_FIELD_KEYS.has(key)
+        && sanitizeUnsupportedTextInput(entry, "", { multiline: true }) !== entry) {
+        return { field, message: "Remove emojis and unsupported control characters." };
+      }
       if (root === "branches" && key === "coverageAreas") {
         const areas = typeof entry === "string" ? entry.split(",") : entry;
         if (!Array.isArray(areas) || !areas.length || areas.length > 100 || areas.some((area) => typeof area !== "string" || !area.trim())) return { field, message: "Separate every service area with a comma; remove empty entries." };
@@ -134,6 +166,12 @@ function validateTextRequest(route, method, body, { validateLocation } = {}) {
           const message = validateHumanText(area, { max: 80, label: "Service area", kind: "location" });
           if (message) return { field, message };
           if (validateLocation && !validateLocation(area)) return { field, message: "Enter a recognized region, province, city, municipality, or barangay as each service area." };
+        }
+        continue;
+      }
+      if (["auth", "users"].includes(root) && ["alias", "username"].includes(key)) {
+        if (typeof entry !== "string" || (entry !== "" && (entry.length < 2 || entry.length > 36 || !/^[a-z0-9._-]+$/i.test(entry)))) {
+          return { field, message: "Username may contain 2–36 letters, numbers, dots, underscores, or hyphens, with no spaces." };
         }
         continue;
       }
@@ -164,4 +202,4 @@ function validateTextRequest(route, method, body, { validateLocation } = {}) {
   return visit(body);
 }
 
-module.exports = { TEXT_API_ROOTS, COMMON_TEXT_FIELDS, validateHumanText, validateTextRequest, textPolicyFor };
+module.exports = { TEXT_API_ROOTS, COMMON_TEXT_FIELDS, containsNoncharacter, sanitizeUnsupportedTextInput, validateHumanText, validateTextRequest, textPolicyFor };

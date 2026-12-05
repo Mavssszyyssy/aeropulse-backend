@@ -29,7 +29,7 @@ const {
   getPasswordIdentity,
   validateAccountPassword,
 } = require("../domain/passwordStrength");
-const { validateEmailAddress } = require("../services/emailDomainPolicyService");
+const { isValidEmailFormat, validateEmailAddress } = require("../services/emailDomainPolicyService");
 const {
   SHARED_DEMO_EMAIL,
   canUseSharedDemoEmail,
@@ -37,6 +37,8 @@ const {
 
 const LOGIN_MAX_ATTEMPTS = 5;
 const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
+const BARE_EMAIL_DOMAIN_PATTERN = /^[a-z0-9][a-z0-9.-]*\.(?:com|net|org|edu|gov|ph|co|io|app|dev|info|biz)$/i;
+const ACCOUNT_LOGIN_ID_PATTERN = /^[a-z0-9._+-]{2,64}$/i;
 
 const respondWithLoginLockout = (res, lockoutUntil) => res.status(429).json({
   code: "LOGIN_LOCKED",
@@ -57,6 +59,12 @@ const recordFailedLogin = async (user) => {
 
 const isReservedSharedDemoEmail = (email = "") => normalizeEmail(email) === SHARED_DEMO_EMAIL;
 const normalizeIdentifier = (value = "") => String(value).trim().toLowerCase();
+const recoveryIdentifierError = (identifier) => {
+  if (!identifier) return "Enter your email address or unique account login ID.";
+  if (identifier.includes("@")) return isValidEmailFormat(identifier) ? "" : "Enter a valid email address.";
+  if (BARE_EMAIL_DOMAIN_PATTERN.test(identifier)) return "Enter a full email address with @, or use your account login ID.";
+  return ACCOUNT_LOGIN_ID_PATTERN.test(identifier) ? "" : "Account login IDs cannot contain spaces or unsupported characters.";
+};
 const { canonicalizePhMobile, isValidPhMobile, resolveDeliveryPhone, withDeliveryPhones } = require("../utils/phMobile");
 const { validatePostalCodeForAddress } = require("../utils/postalCodeValidation");
 const signRegistrationVerificationToken = ({ email = "" }) =>
@@ -256,12 +264,11 @@ const verifyOtp = async (req, res) => {
 };
 
 const checkAliasAvailability = async (req, res) => {
-  const alias = String(req.query.alias || "")
-    .trim()
-    .toLowerCase();
-  if (!alias) {
-    return res.status(400).json({ message: "Alias is required." });
+  const submittedAlias = String(req.query.alias || "");
+  if (!/^[a-z0-9._-]{6,30}$/i.test(submittedAlias)) {
+    return res.status(400).json({ message: "Username must be 6–30 characters and may contain letters, numbers, dots, underscores, or hyphens only." });
   }
+  const alias = submittedAlias.toLowerCase();
 
   try {
     const existing = await User.findOne({
@@ -301,6 +308,11 @@ const register = async (req, res) => {
     registrationVerificationToken,
   } = req.body;
   try {
+    const submittedAlias = String(alias ?? "");
+    if (submittedAlias !== "" && (submittedAlias.length < 6 || submittedAlias.length > 30 || !/^[a-z0-9._-]+$/i.test(submittedAlias))) {
+      const message = "Username must be 6–30 characters and may contain letters, numbers, dots, underscores, or hyphens only.";
+      return res.status(400).json({ message, fields: { alias: message } });
+    }
     const firstName = validatePersonName(name_first, "First name");
     const lastName = validatePersonName(name_last, "Last name");
     const checkedSuffix = validateAccountSuffix(suffix);
@@ -717,7 +729,8 @@ const requestPasswordReset = async (req, res) => {
   }
   const channel = "email";
   const identifier = normalizeIdentifier(req.body.identifier || req.body.email || "");
-  if (!identifier) return res.status(400).json({ message: "Enter your email address or unique account login ID." });
+  const identifierError = recoveryIdentifierError(identifier);
+  if (identifierError) return res.status(400).json({ message: identifierError });
   const accountLoginId = normalizeIdentifier(req.body.accountLoginId || "");
   const account = await resolvePasswordRecoveryAccount({ identifier, accountLoginId });
   if (account.requiresAccountLoginId || account.ambiguous) {
@@ -760,7 +773,8 @@ const resetPasswordWithCode = async (req, res) => {
   const passwordError = validateAccountPassword(newPassword, [identifier, requestedEmail, req.body.accountLoginId]);
   if (passwordError) return res.status(400).json({ message: passwordError, fields: { newPassword: passwordError } });
   const accountIdentifier = normalizeIdentifier(identifier || requestedEmail);
-  if (!accountIdentifier) return res.status(400).json({ message: "Enter your email address or unique account login ID." });
+  const identifierError = recoveryIdentifierError(accountIdentifier);
+  if (identifierError) return res.status(400).json({ message: identifierError });
   const accountLoginId = normalizeIdentifier(req.body.accountLoginId || "");
   const account = await resolvePasswordRecoveryAccount({ identifier: accountIdentifier, accountLoginId });
   if (account.requiresAccountLoginId || account.ambiguous) {
