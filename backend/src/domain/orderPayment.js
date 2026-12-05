@@ -12,6 +12,7 @@ const resolveOrderPaymentStatus = (order = {}) => {
     || CONFIRMED_PAYMENT_STATUSES.has(receiptStatus)
     || CONFIRMED_PAYMENT_STATUSES.has(orderStatus)
     || order.paymongo?.paidAt
+    || order.xendit?.paidAt
     || order.codCollection?.collectedAt
   ) return "paid";
 
@@ -29,8 +30,8 @@ const buildOrderPaymentSnapshot = (order = {}) => ({
   provider: order.paymentProvider || "",
   status: resolveOrderPaymentStatus(order),
   amount: Number(order.totalAmount || 0),
-  paidAt: order.paymongo?.paidAt || order.codCollection?.collectedAt || null,
-  reference: order.paymongo?.referenceNumber || order.receipt?.paymentReference || "",
+  paidAt: order.paymongo?.paidAt || order.xendit?.paidAt || order.codCollection?.collectedAt || null,
+  reference: order.paymongo?.referenceNumber || order.xendit?.paymentId || order.xendit?.paymentSessionId || order.receipt?.paymentReference || "",
 });
 
 module.exports = {

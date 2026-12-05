@@ -33,6 +33,14 @@ const {
   getConfigurationError: getPaymongoConfigurationError,
 } = require("../services/paymongoClient");
 const {
+  XenditError,
+  createPaymentSession,
+  getPaymentSession,
+  isConfigured: isXenditConfigured,
+  getConfigurationError: getXenditConfigurationError,
+  verifyWebhookToken: verifyXenditWebhookToken,
+} = require("../services/xenditClient");
+const {
   MAX_GCASH_PAYMENT_ATTEMPTS,
   GCASH_PAYMENT_LIMIT_MESSAGE,
   storedGcashPaymentAttemptCount,
@@ -129,7 +137,7 @@ const buildTrackingTimeline = (order = {}, task = null) => {
     // Older COD orders did not persist these two milestones. Infer them from
     // dispatch when possible so a later order.updatedAt value cannot make the
     // beginning of the journey appear after arrival or completion.
-    const preparationTimestamp = order.paymongo?.paidAt
+    const preparationTimestamp = order.paymongo?.paidAt || order.xendit?.paidAt
       || order.dispatchedAt
       || byStage.get("dispatched")?.timestamp
       || order.updatedAt;
@@ -840,7 +848,7 @@ const rollbackUnpaidOnlineOrder = async (order) => {
   if (!order || !isOnlinePaymentMethod(order.paymentMethod)) return;
 
   try {
-    await releaseOrderInventoryOnce(order, "PayMongo checkout could not be started.");
+    await releaseOrderInventoryOnce(order, "Online payment checkout could not be started.");
     order.workflowStatus = "cancelled";
     order.status = "cancelled";
     order.paymentStatus = "failed";
@@ -918,9 +926,14 @@ const orderToResponse = (order) => {
   delete response.__v;
   response.paymentStatus = resolveOrderPaymentStatus(response);
   if (response.receipt) response.receipt = { ...response.receipt, paymentStatus: response.paymentStatus };
-  if (response.paymentProvider === "paymongo" && response.workflowStatus === "to_pay" && ["pending", "failed", "cancelled"].includes(response.paymentStatus)) {
-    const expiresAt = checkoutExpiryAt(response);
-    if (checkoutHasPaymentInFlight(response.paymongo?.raw)) response.paymentCheckoutState = "processing";
+  if (["paymongo", "xendit"].includes(String(response.paymentProvider || "").toLowerCase()) && response.workflowStatus === "to_pay" && ["pending", "failed", "cancelled", "expired"].includes(response.paymentStatus)) {
+    const expiresAt = response.paymentProvider === "xendit"
+      ? (response.xendit?.expiresAt ? new Date(response.xendit.expiresAt) : null)
+      : checkoutExpiryAt(response);
+    const isProcessing = response.paymentProvider === "xendit"
+      ? String(response.xendit?.status || "").toLowerCase() === "processing"
+      : checkoutHasPaymentInFlight(response.paymongo?.raw);
+    if (isProcessing) response.paymentCheckoutState = "processing";
     else if (expiresAt && expiresAt <= new Date()) {
       response.paymentCheckoutState = "expiring";
     }
@@ -936,13 +949,31 @@ const isOnlinePaymentMethod = (paymentMethod = "") =>
     String(paymentMethod || "").toLowerCase(),
   );
 
+const configuredPaymentProvider = () => {
+  const provider = String(env.paymentProvider || process.env.PAYMENT_PROVIDER || "paymongo").trim().toLowerCase();
+  if (!["paymongo", "xendit"].includes(provider)) {
+    throw new HttpError(500, "PAYMENT_PROVIDER must be set to paymongo or xendit.");
+  }
+  return provider;
+};
+
+const checkoutUrlForOrder = (order = {}) =>
+  String((String(order.paymentProvider || "").toLowerCase() === "xendit"
+    ? order.xendit?.checkoutUrl
+    : order.paymongo?.checkoutUrl) || "").trim();
+
+const checkoutSessionIdForOrder = (order = {}) =>
+  String((String(order.paymentProvider || "").toLowerCase() === "xendit"
+    ? order.xendit?.paymentSessionId
+    : order.paymongo?.checkoutSessionId) || "").trim();
+
 // An invoice is a completed transaction record, not a record of every
 // checkout attempt. Keeping this rule in the API makes Mobile and Web show
 // the same primary receipt and hides legacy pending/failed attempt tickets.
 const hasPrimaryReceipt = (order = {}) => {
   const isOnline =
     isOnlinePaymentMethod(order.paymentMethod) ||
-    String(order.paymentProvider || "").toLowerCase() === "paymongo";
+    ["paymongo", "xendit"].includes(String(order.paymentProvider || "").toLowerCase());
   return isOnline
     ? String(order.paymentStatus || "").toLowerCase() === "paid"
     : Boolean(String(order.receipt?.receiptNumber || "").trim());
@@ -1004,7 +1035,10 @@ const buildPaymentReturnUrls = (order, options = {}) => {
   const target = normalizePaymentReturnTarget(options.returnTarget);
   if (target === "mobile") {
     const returnBaseUrl = buildRequestBaseUrl(options.req);
-    const returnPath = `/api/orders/${encodeURIComponent(orderId)}/paymongo/return`;
+    const providerPath = String(order.paymentProvider || "").toLowerCase() === "xendit"
+      ? "xendit"
+      : "paymongo";
+    const returnPath = `/api/orders/${encodeURIComponent(orderId)}/${providerPath}/return`;
     return {
       successUrl: `${returnBaseUrl}${returnPath}?payment=success&target=mobile`,
       cancelUrl: `${returnBaseUrl}${returnPath}?payment=cancelled&target=mobile`,
@@ -1073,6 +1107,33 @@ const attachPaymongoCheckout = async (order, options = {}) => {
   await order.save();
 
   return checkout;
+};
+
+const attachXenditCheckout = async (order, options = {}) => {
+  if (!isOnlinePaymentMethod(order.paymentMethod)) return null;
+  if (!isXenditConfigured()) {
+    throw new HttpError(500, getXenditConfigurationError() || "Xendit test credentials are not fully configured on the backend.");
+  }
+  const { successUrl, cancelUrl } = buildPaymentReturnUrls(order, options);
+  const session = await createPaymentSession({ order, successUrl, cancelUrl });
+  const expiresAt = session.expiresAt ? new Date(session.expiresAt) : new Date(Date.now() + PAYMONGO_CHECKOUT_TIMEOUT_MS);
+  order.paymentProvider = "xendit";
+  order.paymentStatus = "pending";
+  order.xendit = {
+    ...(order.xendit?.toObject?.() || order.xendit || {}),
+    paymentSessionId: session.id,
+    checkoutUrl: session.checkoutUrl,
+    expiresAt: Number.isNaN(expiresAt.getTime()) ? new Date(Date.now() + PAYMONGO_CHECKOUT_TIMEOUT_MS) : expiresAt,
+    status: session.status,
+    raw: session.raw,
+    lastEventType: "",
+    lastEventKey: "",
+    retryInProgress: false,
+    retryStartedAt: null,
+    retryAttempts: Math.max(1, Number(order.xendit?.retryAttempts || 0) + (options.retry ? 1 : 0)),
+  };
+  await order.save();
+  return session;
 };
 
 const collectPaymongoIdentifiers = (value, result = {}) => {
@@ -1467,6 +1528,152 @@ const applyPaymongoEventToOrder = async (order, event, rawPayload = {}) => {
       order,
       title: "Payment requires attention",
       message: `PayMongo marked payment for ${order.orderCode} as ${nextPaymentStatus}. Stock was released where applicable.`,
+    });
+    return order;
+  }
+
+  await order.save();
+  return order;
+};
+
+const xenditSessionData = (value = {}) => value?.data && typeof value.data === "object" ? value.data : value;
+
+const buildEventFromXenditSession = (session = {}, webhookEvent = {}) => {
+  const data = xenditSessionData(session);
+  const status = String(data.status || "").trim().toUpperCase();
+  return {
+    eventType: status === "COMPLETED"
+      ? "payment_session.completed"
+      : status === "EXPIRED"
+        ? "payment_session.expired"
+        : String(webhookEvent.event || webhookEvent.event_type || "payment_session.updated"),
+    eventKey: String(webhookEvent.event_id || webhookEvent.id || "").trim(),
+    sessionId: String(data.payment_session_id || data.id || webhookEvent.data?.payment_session_id || "").trim(),
+    paymentId: String(data.payment_id || data.payment?.payment_id || data.payment?.id || "").trim(),
+    referenceId: String(data.reference_id || webhookEvent.data?.reference_id || "").trim(),
+    metadata: data.metadata || webhookEvent.data?.metadata || {},
+    status,
+    amount: data.amount,
+    currency: String(data.currency || "").toUpperCase(),
+  };
+};
+
+const findOrderForXenditEvent = async (event) => {
+  const conditions = [];
+  if (mongoose.Types.ObjectId.isValid(event.metadata?.order_id)) {
+    conditions.push({ _id: event.metadata.order_id });
+  }
+  if (event.referenceId) conditions.push({ orderCode: event.referenceId });
+  if (event.sessionId) conditions.push({ "xendit.paymentSessionId": event.sessionId });
+  if (event.paymentId) conditions.push({ "xendit.paymentId": event.paymentId });
+  return conditions.length ? Order.findOne({ $or: conditions }) : null;
+};
+
+const assertXenditPaymentMatchesOrder = (order, event) => {
+  if (String(event.currency || "").toUpperCase() !== "PHP") {
+    throw new HttpError(409, "Xendit payment currency does not match the order currency.");
+  }
+  const amount = Number(event.amount);
+  if (!Number.isFinite(amount)) {
+    throw new HttpError(409, "Xendit did not provide a verifiable payment amount.");
+  }
+  const expectedCentavos = Math.round(Number(order.totalAmount || 0) * 100);
+  if (Math.round(amount * 100) !== expectedCentavos) {
+    throw new HttpError(409, "Xendit payment amount does not match the order total.");
+  }
+};
+
+const applyXenditEventToOrder = async (order, event, rawPayload = {}) => {
+  if (!order || String(order.paymentProvider || "").toLowerCase() !== "xendit") return order;
+  const currentSessionId = String(order.xendit?.paymentSessionId || "");
+  if (!event.sessionId || !currentSessionId || event.sessionId !== currentSessionId) return order;
+  if (event.referenceId && event.referenceId !== String(order.orderCode || "")) return order;
+  if (event.metadata?.order_id && String(event.metadata.order_id) !== String(order._id)) return order;
+
+  const eventType = String(event.eventType || "").toLowerCase();
+  const status = String(event.status || "").toUpperCase();
+  const isPaid = eventType === "payment_session.completed" || status === "COMPLETED";
+  const isExpired = eventType === "payment_session.expired" || status === "EXPIRED";
+  if (isPaid) assertXenditPaymentMatchesOrder(order, event);
+
+  const previous = order.xendit?.toObject?.() || order.xendit || {};
+  const eventKey = event.eventKey || `${eventType}:${event.sessionId}:${status}:${event.paymentId}`;
+  if (previous.lastEventKey === eventKey && eventKey) return order;
+  order.xendit = {
+    ...previous,
+    paymentSessionId: event.sessionId,
+    paymentId: event.paymentId || previous.paymentId || "",
+    status: status || previous.status || "",
+    lastEventType: eventType,
+    lastEventKey: eventKey,
+    raw: rawPayload,
+  };
+
+  if (String(order.paymentStatus || "").toLowerCase() === "paid") {
+    await order.save();
+    return order;
+  }
+
+  if (isPaid) {
+    await reReserveReleasedOrderInventory(order);
+    order.paymentStatus = "paid";
+    order.status = "paid";
+    order.xendit.paidAt = order.xendit.paidAt || new Date();
+    order.receipt = {
+      ...(order.receipt?.toObject?.() || order.receipt || {}),
+      receiptNumber: primaryReceiptNumber(order),
+      issuedAt: new Date().toISOString(),
+      paymentMethod: order.paymentMethod,
+      paymentProvider: "xendit",
+      paymentReference: event.paymentId || event.sessionId,
+      paymentStatus: "paid",
+      amountPaid: Number(order.totalAmount || 0),
+      subtotalAmount: Number(order.subtotalAmount || 0),
+      vatAmount: Number(order.vatAmount || 0),
+      shippingFee: Number(order.shippingFee || 0),
+      discountAmount: Number(order.discountAmount || 0),
+    };
+    if (order.workflowStatus === "to_pay") await applyOrderLifecycleAction(order, "approve");
+    else await order.save();
+    await createOrderNotification({
+      customerId: order.customer,
+      title: "Payment received",
+      message: `Your payment for order ${order.orderCode} was received through Xendit.`,
+    });
+    await createStaffOrderNotification({
+      order,
+      title: "Payment completed",
+      message: `Xendit confirmed payment for ${order.orderCode}. The order is ready for fulfilment.`,
+    });
+    await sendConfirmedOnlinePaymentEmail(order);
+    return order;
+  }
+
+  if (isExpired) {
+    order.paymentStatus = "expired";
+    order.receipt = {
+      ...(order.receipt?.toObject?.() || order.receipt || {}),
+      paymentMethod: order.paymentMethod,
+      paymentProvider: "xendit",
+      paymentReference: event.sessionId,
+      paymentStatus: "expired",
+      amountPaid: 0,
+      subtotalAmount: Number(order.subtotalAmount || 0),
+      vatAmount: Number(order.vatAmount || 0),
+      shippingFee: Number(order.shippingFee || 0),
+      discountAmount: Number(order.discountAmount || 0),
+    };
+    await releaseOrderInventoryOnce(order, "Xendit payment session expired.");
+    await order.save();
+    await createOrderNotification({
+      customerId: order.customer,
+      title: "Payment link expired",
+      message: `Payment for order ${order.orderCode} expired. You may try paying again from your order details.`,
+    });
+    await createStaffOrderNotification({
+      order,
+      title: "Payment requires attention",
+      message: `Xendit payment for ${order.orderCode} expired. Stock was released where applicable.`,
     });
     return order;
   }
@@ -2422,7 +2629,11 @@ const createOrder = async (req, res) => {
     });
     if (existingOrder) {
       if (isOnlinePaymentMethod(existingOrder.paymentMethod)) {
-        if (!existingOrder.paymongo?.checkoutUrl && !existingOrder.paymongo?.checkoutSessionId && ["pending", "failed"].includes(existingOrder.paymentStatus)) {
+        const existingProvider = String(existingOrder.paymentProvider || "paymongo").toLowerCase();
+        const existingPayment = existingProvider === "xendit" ? existingOrder.xendit : existingOrder.paymongo;
+        const existingCheckoutUrl = String(existingPayment?.checkoutUrl || "").trim();
+        const existingCheckoutId = String(existingPayment?.checkoutSessionId || existingPayment?.paymentSessionId || "").trim();
+        if (!existingCheckoutUrl && !existingCheckoutId && ["pending", "failed"].includes(existingOrder.paymentStatus)) {
           const failedCheckout = existingOrder.workflowStatus === "cancelled" && existingOrder.paymentStatus === "failed";
           return res.status(409).json({
             message: failedCheckout
@@ -2441,14 +2652,14 @@ const createOrder = async (req, res) => {
       return res.status(200).json({
         order: {
           ...hydratedOrder,
-          paymentUrl: hydratedOrder.paymongo?.checkoutUrl || "",
+          paymentUrl: checkoutUrlForOrder(hydratedOrder),
         },
-        payment: hydratedOrder.paymongo?.checkoutUrl
+        payment: checkoutUrlForOrder(hydratedOrder)
           ? {
-              provider: "paymongo",
-              checkoutSessionId: hydratedOrder.paymongo?.checkoutSessionId || "",
-              checkoutUrl: hydratedOrder.paymongo.checkoutUrl,
-              status: hydratedOrder.paymongo?.status || "active",
+              provider: hydratedOrder.paymentProvider || "paymongo",
+              checkoutSessionId: checkoutSessionIdForOrder(hydratedOrder),
+              checkoutUrl: checkoutUrlForOrder(hydratedOrder),
+              status: hydratedOrder.xendit?.status || hydratedOrder.paymongo?.status || "active",
             }
           : null,
         idempotentReplay: true,
@@ -2459,6 +2670,14 @@ const createOrder = async (req, res) => {
     return res.status(400).json({ message: "Choose a supported cash-on-delivery or online payment method. Payment upon installation is no longer available for new orders." });
   }
   const usesOnlinePayment = isOnlinePaymentMethod(paymentMethod);
+  let paymentProvider = "";
+  if (usesOnlinePayment) {
+    try {
+      paymentProvider = configuredPaymentProvider();
+    } catch (error) {
+      return res.status(error.status || 500).json({ message: error.message });
+    }
+  }
   const isCodCheckout = String(paymentMethod || "").toLowerCase() === "cod";
   const checkoutReturnTarget = normalizePaymentReturnTarget(
     paymentReturnTarget || returnTarget || clientType || platform,
@@ -2683,7 +2902,7 @@ const createOrder = async (req, res) => {
       items: resolvedItems,
       address: normalizedAddress,
       paymentMethod,
-      paymentProvider: usesOnlinePayment ? "paymongo" : "",
+      paymentProvider,
       paymentStatus: "pending",
       trackingNumber,
       estimatedDelivery: eta.toISOString().split("T")[0],
@@ -2696,10 +2915,10 @@ const createOrder = async (req, res) => {
         receiptNumber,
         issuedAt: new Date().toISOString(),
         paymentMethod,
-        paymentProvider: usesOnlinePayment ? "paymongo" : "",
+        paymentProvider: usesOnlinePayment ? paymentProvider : "",
         paymentReference: "",
         paymentStatus: "pending",
-        // Online orders are only paid after PayMongo verification/webhook.
+        // Online orders are only paid after provider verification/webhook.
         // Storing the total here made pending card/GCash orders look paid in
         // receipts even though no money had been confirmed.
         amountPaid: 0,
@@ -2782,10 +3001,9 @@ const createOrder = async (req, res) => {
       try {
         order = await attemptCreateOrder();
         if (usesOnlinePayment) {
-          checkout = await attachPaymongoCheckout(order, {
-            req,
-            returnTarget: checkoutReturnTarget,
-          });
+          checkout = paymentProvider === "xendit"
+            ? await attachXenditCheckout(order, { req, returnTarget: checkoutReturnTarget })
+            : await attachPaymongoCheckout(order, { req, returnTarget: checkoutReturnTarget });
         }
         // Starting an external checkout is not a completed payment action.
         // Online-order customer and staff notifications are created only by
@@ -2819,11 +3037,11 @@ const createOrder = async (req, res) => {
         return res.status(201).json({
           order: {
             ...hydratedOrder,
-            paymentUrl: checkout?.checkoutUrl || hydratedOrder.paymongo?.checkoutUrl || "",
+            paymentUrl: checkout?.checkoutUrl || checkoutUrlForOrder(hydratedOrder),
           },
           payment: checkout
             ? {
-                provider: "paymongo",
+                provider: order.paymentProvider,
                 checkoutSessionId: checkout.id,
                 checkoutUrl: checkout.checkoutUrl,
                 status: checkout.status,
@@ -2832,7 +3050,7 @@ const createOrder = async (req, res) => {
         });
       } catch (error) {
         // An online order reserves stock before the payment provider creates
-        // its checkout session. Restore that reservation whenever PayMongo
+        // its checkout session. Restore that reservation whenever the provider
         // cannot start, so the customer can retry without a silent, blocked
         // cart or an orphaned unpaid order.
         if (order && usesOnlinePayment && !checkout) {
@@ -2847,6 +3065,12 @@ const createOrder = async (req, res) => {
         if (error instanceof PaymongoError) {
           return res.status(error.status || 502).json({
             message: `Unable to start PayMongo checkout: ${error.message}`,
+            ...(order && !checkout ? { code: "ORDER_CHECKOUT_FAILED" } : {}),
+          });
+        }
+        if (error instanceof XenditError) {
+          return res.status(error.status || 502).json({
+            message: `Unable to start Xendit checkout: ${error.message}`,
             ...(order && !checkout ? { code: "ORDER_CHECKOUT_FAILED" } : {}),
           });
         }
@@ -2920,12 +3144,12 @@ const applyOrderLifecycleAction = async (order, action, options = {}) => {
   }
   if (
     action === "approve" &&
-    String(order.paymentProvider || "").toLowerCase() === "paymongo" &&
+    ["paymongo", "xendit"].includes(String(order.paymentProvider || "").toLowerCase()) &&
     String(order.paymentStatus || "").toLowerCase() !== "paid"
   ) {
     throw new HttpError(
       409,
-      `Order ${order.orderCode} is waiting for PayMongo payment confirmation.`,
+      `Order ${order.orderCode} is waiting for online payment confirmation.`,
     );
   }
   if (action === "complete") {
@@ -3038,7 +3262,7 @@ const applyOrderLifecycleAction = async (order, action, options = {}) => {
     order.cancellationReason = String(options.cancellationReason || "").trim();
     appendFulfillmentEvent(order, "cancelled", order.cancellationReason || "Order cancelled");
     if (
-      String(order.paymentProvider || "").toLowerCase() === "paymongo" &&
+      ["paymongo", "xendit"].includes(String(order.paymentProvider || "").toLowerCase()) &&
       String(order.paymentStatus || "").toLowerCase() === "paid"
     ) {
       order.refundReview = {
@@ -3046,7 +3270,7 @@ const applyOrderLifecycleAction = async (order, action, options = {}) => {
         status: "needs_review",
         reason:
           order.cancellationReason ||
-          `Paid PayMongo order ${order.orderCode} was cancelled and needs manual refund review.`,
+          `Paid online order ${order.orderCode} was cancelled and needs manual refund review.`,
         markedAt: new Date(),
       };
     }
@@ -3574,11 +3798,11 @@ const updateRefundReview = async (req, res) => {
 
   const existingReview = order.refundReview?.toObject?.() || order.refundReview || {};
   const isPaidPaymongoCancellation =
-    String(order.paymentProvider || "").toLowerCase() === "paymongo" &&
+    ["paymongo", "xendit"].includes(String(order.paymentProvider || "").toLowerCase()) &&
     String(order.paymentStatus || "").toLowerCase() === "paid" &&
     String(order.workflowStatus || "").toLowerCase() === "cancelled";
   if (!existingReview.required && !isPaidPaymongoCancellation) {
-    return res.status(409).json({ message: "This order does not require PayMongo refund review." });
+    return res.status(409).json({ message: "This order does not require online payment refund review." });
   }
 
   const nextStatus = String(req.body?.status || req.body?.action || "").trim().toLowerCase();
@@ -3602,7 +3826,7 @@ const updateRefundReview = async (req, res) => {
     reason:
       existingReview.reason ||
       order.cancellationReason ||
-      `Paid PayMongo order ${order.orderCode} was cancelled and needs manual refund review.`,
+      `Paid online order ${order.orderCode} was cancelled and needs manual refund review.`,
     markedAt: existingReview.markedAt || now,
     note: note || existingReview.note || "",
     reviewedBy: existingReview.reviewedBy || req.authUser._id,
@@ -3691,7 +3915,7 @@ const requestCustomerCancellation = async (req, res) => {
   const reason = String(req.body?.reason || "").trim() || "Customer requested cancellation.";
   const requesterName = getUserDisplayName(req.authUser) || req.authUser.email || "Customer";
   const isPaidPaymongo =
-    String(order.paymentProvider || "").toLowerCase() === "paymongo" &&
+    ["paymongo", "xendit"].includes(String(order.paymentProvider || "").toLowerCase()) &&
     String(order.paymentStatus || "").toLowerCase() === "paid";
   const now = new Date();
 
@@ -3747,7 +3971,7 @@ const requestCustomerCancellation = async (req, res) => {
     order,
     title: isPaidPaymongo ? "Refund review requested" : "Order cancelled by customer",
     message: isPaidPaymongo
-      ? `Customer requested cancellation/refund for paid PayMongo order ${order.orderCode}.`
+      ? `Customer requested cancellation/refund for paid online order ${order.orderCode}.`
       : `Customer cancelled order ${order.orderCode}.`,
   });
 
@@ -3782,6 +4006,43 @@ const handlePaymongoWebhook = async (req, res) => {
       return res.status(error.status || 400).json({ message: error.message });
     }
     return res.status(500).json({ message: "Unable to process PayMongo webhook." });
+  }
+};
+
+const handleXenditWebhook = async (req, res) => {
+  try {
+    verifyXenditWebhookToken(
+      req.get?.("x-callback-token") || req.headers?.["x-callback-token"] || "",
+    );
+    const webhook = req.body || {};
+    const eventType = String(webhook.event || webhook.event_type || "").toLowerCase();
+    if (!["payment_session.completed", "payment_session.expired"].includes(eventType)) {
+      return res.json({ received: true, ignored: true });
+    }
+
+    const webhookEvent = buildEventFromXenditSession(webhook, webhook);
+    if (!webhookEvent.sessionId) return res.json({ received: true, matched: false });
+    let order = await findOrderForXenditEvent(webhookEvent);
+    if (!order || String(order.paymentProvider || "").toLowerCase() !== "xendit") {
+      return res.json({ received: true, matched: false });
+    }
+
+    const session = await getPaymentSession(webhookEvent.sessionId);
+    const event = buildEventFromXenditSession(session, webhook);
+    if (
+      String(order.xendit?.paymentSessionId || "") !== event.sessionId ||
+      (webhookEvent.referenceId && webhookEvent.referenceId !== String(order.orderCode || ""))
+    ) {
+      return res.json({ received: true, matched: false });
+    }
+    order = await applyXenditEventToOrder(order, event, session);
+    return res.json({ received: true, matched: true, orderCode: order?.orderCode || "" });
+  } catch (error) {
+    console.error("Failed to process Xendit webhook:", error);
+    if (error instanceof HttpError || error instanceof XenditError) {
+      return res.status(error.status || 400).json({ message: error.message });
+    }
+    return res.status(500).json({ message: "Unable to process Xendit webhook." });
   }
 };
 
@@ -3841,6 +4102,169 @@ const handlePaymongoReturn = async (req, res) => {
 </html>`);
 };
 
+const syncXenditOrderFromProvider = async (order) => {
+  const sessionId = String(order?.xendit?.paymentSessionId || "").trim();
+  if (!sessionId) throw new HttpError(400, "Xendit payment session is not linked to this order.");
+  const session = await getPaymentSession(sessionId);
+  const event = buildEventFromXenditSession(session);
+  if (event.sessionId && event.sessionId !== sessionId) {
+    throw new HttpError(409, "Xendit returned a different payment session for this order.");
+  }
+  if (event.referenceId && event.referenceId !== String(order.orderCode || "")) {
+    throw new HttpError(409, "Xendit payment reference does not match this order.");
+  }
+  if (event.metadata?.order_id && String(event.metadata.order_id) !== String(order._id)) {
+    throw new HttpError(409, "Xendit payment session does not belong to this order.");
+  }
+  event.sessionId = event.sessionId || sessionId;
+  order = await applyXenditEventToOrder(order, event, session);
+  if (!event.status || !["COMPLETED", "EXPIRED"].includes(event.status)) {
+    const expiresAt = xenditSessionData(session).expires_at;
+    if (expiresAt && Number.isFinite(new Date(expiresAt).getTime())) {
+      order.xendit.expiresAt = new Date(expiresAt);
+    }
+    order.xendit.raw = session;
+    await order.save();
+  }
+  return { order, session, event };
+};
+
+const retryXenditCheckout = async (req, res, order) => {
+  let retryClaim = null;
+  let checkoutStarted = false;
+  try {
+    if (!isOnlinePaymentMethod(order.paymentMethod)) {
+      return res.status(400).json({ message: "This order does not use Xendit checkout." });
+    }
+    if (order.paymentStatus === "paid" || order.status === "paid") {
+      return res.status(409).json({ message: "This order is already paid." });
+    }
+    if (String(order.workflowStatus || "").toLowerCase() !== "to_pay") {
+      return res.status(409).json({ message: "This order is no longer awaiting payment." });
+    }
+
+    if (order.xendit?.retryInProgress) {
+      return res.status(409).json({ message: "A payment link is still being prepared. Try again shortly.", code: "ORDER_CHECKOUT_IN_PROGRESS" });
+    }
+
+    if (order.xendit?.paymentSessionId) {
+      const synced = await syncXenditOrderFromProvider(order);
+      order = synced.order;
+      if (order.paymentStatus === "paid" || order.status === "paid") {
+        return res.status(409).json({ message: "Payment status changed. Refresh your order before trying again.", code: "PAYMENT_RETRY_CHANGED" });
+      }
+      const providerStatus = String(synced.event.status || "").toUpperCase();
+      if (["ACTIVE", "PENDING", "PROCESSING"].includes(providerStatus) && order.xendit?.checkoutUrl) {
+        if (order.paymentStatus !== "pending") {
+          order.paymentStatus = "pending";
+          await order.save();
+        }
+        const [hydratedOrder] = await hydrateOrdersWithInventoryQrCodes([order]);
+        const isGcash = String(order.paymentMethod || "").toLowerCase() === "gcash";
+        return res.json({
+          order: { ...hydratedOrder, paymentUrl: order.xendit.checkoutUrl },
+          payment: {
+            provider: "xendit",
+            checkoutSessionId: order.xendit.paymentSessionId,
+            checkoutUrl: order.xendit.checkoutUrl,
+            status: String(synced.event.status || "ACTIVE").toLowerCase(),
+          },
+          paymentRetryCount: isGcash ? gcashPaymentAttemptCount(order) : 0,
+          paymentRetriesRemaining: isGcash ? gcashPaymentAttemptsRemaining(order) : null,
+          resumedCheckout: true,
+        });
+      }
+    }
+
+    const isGcash = String(order.paymentMethod || "").toLowerCase() === "gcash";
+    const retryable = ["failed", "cancelled", "expired"].includes(String(order.paymentStatus || "").toLowerCase());
+    if (!retryable) {
+      return res.status(409).json({ message: "Payment is still pending. Wait for the payment result before trying again." });
+    }
+    if (isGcash && gcashRetryLimitReached(order)) {
+      return res.status(409).json({ message: GCASH_PAYMENT_LIMIT_MESSAGE, code: "PAYMENT_RETRY_LIMIT_REACHED" });
+    }
+
+    const previousPaymentStatus = order.paymentStatus;
+    const inventoryWasReleased = order.stockReservationStatus === "released";
+    const retryStartedAt = new Date();
+    const staleRetryStartedBefore = new Date(retryStartedAt.getTime() - 2 * 60 * 1000);
+    order = await Order.findOneAndUpdate({
+      _id: order._id,
+      customer: req.authUser._id,
+      paymentProvider: "xendit",
+      workflowStatus: "to_pay",
+      paymentStatus: { $in: ["failed", "cancelled", "expired"] },
+      $and: [
+        ...(isGcash ? [{ $or: [
+          { "xendit.retryAttempts": { $lt: MAX_GCASH_PAYMENT_ATTEMPTS } },
+          { "xendit.retryAttempts": { $exists: false } },
+        ] }] : []),
+        { $or: [
+          { "xendit.retryInProgress": { $ne: true } },
+          { "xendit.retryStartedAt": { $lt: staleRetryStartedBefore } },
+        ] },
+      ],
+    }, {
+      $set: {
+        paymentStatus: "pending",
+        "xendit.retryInProgress": true,
+        "xendit.retryStartedAt": retryStartedAt,
+      },
+    }, { new: true });
+    if (!order) {
+      return res.status(409).json({ message: "Payment status changed. Refresh your order before trying again.", code: "PAYMENT_RETRY_CHANGED" });
+    }
+    retryClaim = { orderId: order._id, previousPaymentStatus, inventoryWasReleased, retryAttempts: Number(order.xendit?.retryAttempts || 0) };
+
+    await reReserveReleasedOrderInventory(order);
+    const checkout = await attachXenditCheckout(order, {
+      req,
+      retry: true,
+      returnTarget: req.body?.paymentReturnTarget || req.body?.returnTarget || req.body?.clientType || req.body?.platform,
+    });
+    checkoutStarted = true;
+    const [hydratedOrder] = await hydrateOrdersWithInventoryQrCodes([order]);
+    return res.json({
+      order: { ...hydratedOrder, paymentUrl: checkout.checkoutUrl },
+      payment: {
+        provider: "xendit",
+        checkoutSessionId: checkout.id,
+        checkoutUrl: checkout.checkoutUrl,
+        status: checkout.status,
+      },
+      paymentRetryCount: isGcash ? gcashPaymentAttemptCount(order) : 0,
+      paymentRetriesRemaining: isGcash ? gcashPaymentAttemptsRemaining(order) : null,
+    });
+  } catch (error) {
+    console.error("Failed to retry Xendit checkout:", error);
+    if (retryClaim && !checkoutStarted) {
+      try {
+        const claimedOrder = await Order.findById(retryClaim.orderId);
+        if (claimedOrder) {
+          if (retryClaim.inventoryWasReleased) {
+            await releaseOrderInventoryOnce(claimedOrder, "Xendit retry could not be started.");
+          }
+          claimedOrder.paymentStatus = retryClaim.previousPaymentStatus;
+          claimedOrder.xendit = {
+            ...(claimedOrder.xendit?.toObject?.() || claimedOrder.xendit || {}),
+            retryAttempts: retryClaim.retryAttempts,
+            retryInProgress: false,
+            retryStartedAt: null,
+          };
+          await claimedOrder.save();
+        }
+      } catch (restoreError) {
+        console.error("Unable to restore failed Xendit retry state:", restoreError);
+      }
+    }
+    if (error instanceof HttpError || error instanceof XenditError) {
+      return res.status(error.status || 500).json({ message: error.message });
+    }
+    return res.status(500).json({ message: "Unable to start Xendit checkout." });
+  }
+};
+
 const retryPaymongoCheckout = async (req, res) => {
   let retryClaim = null;
   let checkoutStarted = false;
@@ -3852,6 +4276,9 @@ const retryPaymongoCheckout = async (req, res) => {
     });
     if (!order) {
       return res.status(404).json({ message: "Order not found" });
+    }
+    if (String(order.paymentProvider || "").toLowerCase() === "xendit") {
+      return retryXenditCheckout(req, res, order);
     }
     if (!isOnlinePaymentMethod(order.paymentMethod)) {
       return res.status(400).json({ message: "This order does not use PayMongo checkout." });
@@ -4123,8 +4550,20 @@ const verifyPaymongoCheckout = async (req, res) => {
     ) {
       return res.status(403).json({ message: "This order belongs to another branch." });
     }
-    if (String(order.paymentProvider || "").toLowerCase() !== "paymongo") {
-      return res.status(400).json({ message: "This order does not use PayMongo checkout." });
+    const paymentProvider = String(order.paymentProvider || "").toLowerCase();
+    if (paymentProvider === "xendit") {
+      const synced = await syncXenditOrderFromProvider(order);
+      order = synced.order;
+      const [hydratedOrder] = await hydrateOrdersWithInventoryQrCodes([order]);
+      return res.json({
+        order: hydratedOrder,
+        paymentStatus: order.paymentStatus,
+        xenditStatus: order.xendit?.status || "",
+        matched: true,
+      });
+    }
+    if (paymentProvider !== "paymongo") {
+      return res.status(400).json({ message: "This order does not use a supported online checkout." });
     }
     order = await expireAbandonedCheckoutIfDue(order);
     const checkoutSessionId = String(order.paymongo?.checkoutSessionId || "").trim();
@@ -4168,7 +4607,7 @@ const verifyPaymongoCheckout = async (req, res) => {
     });
   } catch (error) {
     console.error("Failed to verify PayMongo checkout:", error);
-    if (error instanceof PaymongoError) {
+    if (error instanceof PaymongoError || error instanceof XenditError || error instanceof HttpError) {
       return res.status(error.status || 500).json({ message: error.message });
     }
     return res.status(500).json({ message: "Unable to verify PayMongo checkout." });
@@ -4188,6 +4627,7 @@ module.exports = {
   updateRefundReview,
   requestCustomerCancellation,
   handlePaymongoWebhook,
+  handleXenditWebhook,
   handlePaymongoReturn,
   retryPaymongoCheckout,
   verifyPaymongoCheckout,

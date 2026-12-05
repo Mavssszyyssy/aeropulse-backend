@@ -12,11 +12,11 @@ const orderEmail = ({ order, title, introduction, paymentLine, isPaid = false })
   const paymentMethodKey = String(order.paymentMethod || "").toLowerCase();
   const isCashOnDelivery = paymentMethodKey === "cod";
   const paymentMethod = paymentMethods[paymentMethodKey] || String(order.paymentMethod || "");
-  const paidAt = order.paymongo?.paidAt || order.receipt?.issuedAt;
+  const paidAt = order.paymongo?.paidAt || order.xendit?.paidAt || order.receipt?.issuedAt;
   const paidDate = paidAt && !Number.isNaN(new Date(paidAt).getTime()) ? new Date(paidAt).toLocaleString("en-PH", { timeZone: "Asia/Manila" }) : "";
   const paymentStatus = isPaid ? "Paid" : isCashOnDelivery ? "To be paid on delivery" : "Payment pending";
   const paymentReference = isPaid
-    ? String(order.receipt?.paymentReference || order.paymongo?.paymentId || order.paymongo?.paymentIntentId || "").trim()
+    ? String(order.receipt?.paymentReference || order.paymongo?.paymentId || order.paymongo?.paymentIntentId || order.xendit?.paymentId || order.xendit?.paymentSessionId || "").trim()
     : "";
   const itemSubtotal = items.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.quantity || 1), 0);
   const subtotal = Number(order.subtotalAmount || order.receipt?.subtotalAmount || itemSubtotal);

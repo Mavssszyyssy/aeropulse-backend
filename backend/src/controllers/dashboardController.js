@@ -60,7 +60,7 @@ const trimmedStringExpression = (value, fallback = "") => ({
 
 const buildCommerceAnalyticsPipeline = (branch = "", range = null) => {
   const timeZone = process.env.APP_TIME_ZONE || DEFAULT_BUSINESS_TIME_ZONE;
-  const salesDate = { $ifNull: ["$paymongo.paidAt", "$createdAt"] };
+  const salesDate = { $ifNull: ["$paymongo.paidAt", { $ifNull: ["$xendit.paidAt", "$createdAt"] }] };
   const year = { $year: { date: salesDate, timezone: timeZone } };
   const month = { $month: { date: salesDate, timezone: timeZone } };
 

@@ -19,6 +19,7 @@ function buildCustomerOrderFilter(customerId, query = {}, now = new Date()) {
           workflowStatus: "cancelled",
           paymentStatus: { $nin: ["paid", "verified", "completed", "succeeded"] },
           "paymongo.paidAt": { $exists: false },
+          "xendit.paidAt": { $exists: false },
           "codCollection.collectedAt": { $exists: false },
         },
       ],

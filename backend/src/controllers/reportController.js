@@ -69,6 +69,7 @@ const getReportFilterOptions = async (req, res) => {
       { createdAt: { $gte: from, $lte: to } },
       { updatedAt: { $gte: from, $lte: to } },
       { "paymongo.paidAt": { $gte: from, $lte: to } },
+      { "xendit.paidAt": { $gte: from, $lte: to } },
       { "codCollection.collectedAt": { $gte: from, $lte: to } },
     ] }];
     if (activeBranch) {
@@ -128,6 +129,7 @@ const getSalesReport = async (req, res) => {
       { createdAt: { $gte: from, $lte: to } },
       { updatedAt: { $gte: from, $lte: to } },
       { "paymongo.paidAt": { $gte: from, $lte: to } },
+      { "xendit.paidAt": { $gte: from, $lte: to } },
       { "codCollection.collectedAt": { $gte: from, $lte: to } },
     ] }];
     if (activeBranch) {
@@ -318,6 +320,7 @@ const getBusinessIntelligence = async (req, res) => {
       { createdAt: { $gte: previousFrom, $lte: to } },
       { updatedAt: { $gte: previousFrom, $lte: to } },
       { "paymongo.paidAt": { $gte: previousFrom, $lte: to } },
+      { "xendit.paidAt": { $gte: previousFrom, $lte: to } },
       { "codCollection.collectedAt": { $gte: previousFrom, $lte: to } },
       { "receipt.issuedAt": { $gte: previousFrom, $lte: to } },
     ] };

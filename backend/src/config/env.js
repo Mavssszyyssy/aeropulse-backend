@@ -92,6 +92,17 @@ const resolvePaymongoSecretKey = () => {
   );
 };
 
+// Keep Xendit test and live credentials separate. The default mode stays test
+// so enabling Xendit cannot silently start real transactions.
+const xenditMode = String(process.env.XENDIT_MODE || "test").trim().toLowerCase();
+const resolveXenditSecretKey = () => {
+  if (xenditMode === "live") {
+    return process.env.XENDIT_LIVE_SECRET_KEY || "";
+  }
+  if (xenditMode === "test") return process.env.XENDIT_TEST_SECRET_KEY || "";
+  return "";
+};
+
 const boundedTimeout = (value, fallback, minimum, maximum) => {
   const parsed = Number(value);
   const resolved = Number.isFinite(parsed) ? parsed : fallback;
@@ -115,6 +126,12 @@ const env = {
   paymongoWebhookSecret: process.env.PAYMONGO_WEBHOOK_SECRET || "",
   paymongoApiBaseUrl: process.env.PAYMONGO_API_BASE_URL || "https://api.paymongo.com",
   paymongoTimeoutMs: boundedTimeout(process.env.PAYMONGO_TIMEOUT_MS, 15000, 3000, 30000),
+  paymentProvider: String(process.env.PAYMENT_PROVIDER || "paymongo").trim().toLowerCase(),
+  xenditMode,
+  xenditSecretKey: resolveXenditSecretKey(),
+  xenditWebhookToken: process.env.XENDIT_WEBHOOK_TOKEN || "",
+  xenditApiBaseUrl: process.env.XENDIT_API_BASE_URL || "https://api.xendit.co",
+  xenditTimeoutMs: boundedTimeout(process.env.XENDIT_TIMEOUT_MS, 15000, 3000, 30000),
   openAiApiKey: process.env.OPENAI_API_KEY || "",
   openAiModel: process.env.OPENAI_MODEL || "gpt-5.6-terra",
   openAiReasoningEffort: process.env.OPENAI_REASONING_EFFORT || "none",

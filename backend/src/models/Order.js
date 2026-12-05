@@ -76,6 +76,20 @@ const orderSchema = new mongoose.Schema(
       lastEventKey: { type: String, default: "" },
       raw: { type: mongoose.Schema.Types.Mixed, default: {} },
     },
+    xendit: {
+      retryAttempts: { type: Number, default: 0, min: 0 },
+      retryInProgress: { type: Boolean, default: false },
+      retryStartedAt: { type: Date, default: null },
+      paymentSessionId: { type: String, default: "", index: true },
+      checkoutUrl: { type: String, default: "" },
+      expiresAt: { type: Date, default: null },
+      status: { type: String, default: "" },
+      lastEventType: { type: String, default: "" },
+      lastEventKey: { type: String, default: "" },
+      paymentId: { type: String, default: "", index: true },
+      paidAt: { type: Date, default: null },
+      raw: { type: mongoose.Schema.Types.Mixed, default: {} },
+    },
     proofOfPayment: {
       imageUrl: { type: String, default: "" },
       status: {
