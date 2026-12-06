@@ -2,7 +2,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const directory = require("../src/domain/philippineAddressDirectory.json");
 const routes = require("../src/routes/philippineAddressRoutes");
-const { validatePostalCodeForAddress } = require("../src/utils/postalCodeValidation");
+const postalCodeRules = require("../src/utils/postalCodeRules.json");
+const { getPostalCodeCoverageHint, getPostalCodeRules, validatePostalCodeForAddress } = require("../src/utils/postalCodeValidation");
 const { isKnownServiceArea } = require("../src/domain/branchInputValidation");
 const { validateHumanText } = require("../src/domain/textFieldValidation");
 
@@ -51,6 +52,34 @@ test("all PSA cities, municipalities and barangays are reachable and valid in ad
   // NCR, Isabela City and the Special Geographic Area are address groups.
   assert.deepEqual([groupCount - 3, cities, municipalities, barangayCount], [82, 149, 1493, 42010]);
   assert.equal(isKnownServiceArea("ssd sd"), false);
+});
+
+test("every current PSA locality has an explicit ZIP record and validates by its locality code", () => {
+  let localityCount = 0;
+  let listedCount = 0;
+  let unlistedCount = 0;
+  for (const [regionCode, region] of directory.regions) {
+    for (const [provinceCode, province] of directory.provinces[regionCode] || []) {
+      for (const [localityCode, city] of directory.localities[provinceCode] || []) {
+        localityCount += 1;
+        const nameKey = `${region}|${province}|${city}`;
+        assert.equal(Object.hasOwn(postalCodeRules, nameKey), true, nameKey);
+        const rules = getPostalCodeRules({ region, province, city, municipalityCode: localityCode });
+        assert.deepEqual(rules, postalCodeRules.$codes[localityCode], nameKey);
+        if (rules.length) {
+          listedCount += 1;
+          const validCode = /^\d{4}-\d{4}$/.test(rules[0]) ? rules[0].split("-")[0] : rules[0];
+          assert.equal(validatePostalCodeForAddress({ region, province, city, municipalityCode: localityCode, postalCode: validCode }), "", nameKey);
+        } else {
+          unlistedCount += 1;
+          assert.match(getPostalCodeCoverageHint({ region, province, city, municipalityCode: localityCode }), /not published/i, nameKey);
+        }
+      }
+    }
+  }
+  assert.equal(localityCount, 1642);
+  assert.equal(listedCount, 1634);
+  assert.equal(unlistedCount, 8);
 });
 
 test("public address lookups support current and legacy codes", async () => {

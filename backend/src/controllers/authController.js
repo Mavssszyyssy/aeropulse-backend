@@ -67,6 +67,7 @@ const recoveryIdentifierError = (identifier) => {
 };
 const { canonicalizePhMobile, isValidPhMobile, resolveDeliveryPhone, withDeliveryPhones } = require("../utils/phMobile");
 const { validatePostalCodeForAddress } = require("../utils/postalCodeValidation");
+const { validateHumanText } = require("../domain/textFieldValidation");
 const signRegistrationVerificationToken = ({ email = "" }) =>
   jwt.sign(
     {
@@ -368,6 +369,10 @@ const register = async (req, res) => {
     for (const { address: locationAddress } of locations) {
       // Earlier signup clients omitted the delivery phone and could leave the ZIP code blank.
       const includesDeliveryPhone = Object.hasOwn(locationAddress, "phone");
+      if (String(locationAddress.street ?? "").trim()) {
+        const streetError = validateHumanText(locationAddress.street, { max: 180, label: "Street address", kind: "address" });
+        if (streetError) return res.status(400).json({ message: streetError, fields: { street: streetError } });
+      }
       if (includesDeliveryPhone) {
         if (!isValidPhMobile(locationAddress.phone)) {
           const message = "Enter a Philippine delivery mobile number such as 09123456789 or +639123456789.";

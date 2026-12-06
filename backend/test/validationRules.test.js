@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { validatePostalCodeForAddress } = require("../src/utils/postalCodeValidation");
+const { getPostalCodeCoverageHint, getPostalCodeRules, validatePostalCodeForAddress } = require("../src/utils/postalCodeValidation");
 const { getScheduledDateError } = require("../src/utils/scheduling");
 const { validateStrictServicePayload } = require("../src/domain/serviceCompletionService");
 const { effectiveWarrantyStatus, getWarrantyRecommendation } = require("../src/domain/warrantyService");
@@ -31,6 +31,24 @@ test("ZIP codes must match the selected city", () => {
   assert.equal(validatePostalCodeForAddress({ ...muntinlupaAddress, postalCode: "1770" }), "");
   assert.equal(validatePostalCodeForAddress({ ...muntinlupaAddress, postalCode: "1780" }), "");
   assert.match(validatePostalCodeForAddress({ ...muntinlupaAddress, postalCode: "1300" }), /does not match/i);
+});
+
+test("postal validation covers current localities nationwide and exposes unlisted ZIPs", () => {
+  const malolos = {
+    region: "Region III (Central Luzon)", province: "Bulacan", city: "City of Malolos",
+    municipalityCode: "031410000", postalCode: "3000",
+  };
+  assert.equal(getPostalCodeRules(malolos).includes("3000"), true);
+  assert.equal(validatePostalCodeForAddress(malolos), "");
+  assert.match(validatePostalCodeForAddress({ ...malolos, postalCode: "1000" }), /does not match/i);
+  assert.match(validatePostalCodeForAddress({ ...malolos, city: "Bacoor" }), /city, province, and region/i);
+
+  const unlisted = {
+    region: "Bangsamoro Autonomous Region In Muslim Mindanao (BARMM)",
+    province: "Special Geographic Area", city: "Kadayangan", municipalityCode: "1999903000", postalCode: "9410",
+  };
+  assert.equal(validatePostalCodeForAddress(unlisted), "");
+  assert.match(getPostalCodeCoverageHint(unlisted), /not published/i);
 });
 
 test("service dates reject invalid and past calendar dates", () => {

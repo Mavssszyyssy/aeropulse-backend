@@ -14,9 +14,12 @@ const normalizeRegion = (value) => {
   if (text.includes("ilocos")) return "ilocos region";
   return text;
 };
-const keyFor = ({ region, province, city }) => [normalizeRegion(region), normalize(province), normalize(city)].join("|");
+const keyFor = ({ region, province, city, municipality }) => [normalizeRegion(region), normalize(province), normalize(city || municipality)].join("|");
+const postalCodeRulesByCode = postalCodeRules.$codes || {};
+const postalCodeLocationsByCode = postalCodeRules.$locations || {};
+const namedPostalCodeRules = Object.entries(postalCodeRules).filter(([key]) => !key.startsWith("$"));
 const normalizedPostalCodeRules = Object.fromEntries(
-  Object.entries(postalCodeRules).map(([key, value]) => {
+  namedPostalCodeRules.map(([key, value]) => {
     const [region, province, city] = key.split("|");
     return [keyFor({ region, province, city }), value];
   }),
@@ -25,12 +28,34 @@ const normalizedRuleLocations = Object.keys(normalizedPostalCodeRules).map((key)
   const [region, province, city] = key.split("|");
   return { region, province, city };
 });
+const addressForKey = (key) => {
+  const [region, province, city] = key.split("|");
+  return { region, province, city };
+};
 
-const getPostalCodeRules = (address = {}) => normalizedPostalCodeRules[keyFor(address)] || [];
+const getPostalCodeRules = (address = {}) => {
+  const code = String(address.municipalityCode || address.cityCode || "").trim();
+  if (Object.hasOwn(postalCodeRulesByCode, code)) return postalCodeRulesByCode[code];
+  const key = keyFor(address);
+  return Object.hasOwn(normalizedPostalCodeRules, key) ? normalizedPostalCodeRules[key] : [];
+};
+
+const hasPostalCodeListing = (address = {}) => getPostalCodeRules(address).length > 0;
+
+const getPostalCodeCoverageHint = (address = {}) => {
+  const code = String(address.municipalityCode || address.cityCode || "").trim();
+  const hasLocation = (code && Object.hasOwn(postalCodeLocationsByCode, code))
+    || Object.hasOwn(normalizedPostalCodeRules, keyFor(address));
+  return hasLocation && !hasPostalCodeListing(address)
+    ? "A ZIP code is not published for this locality in the current PHLPost listing. Please confirm the code with your local post office."
+    : "";
+};
+
 const cityExistsAtAnotherLocation = (address = {}) => {
-  const city = normalize(address.city);
+  const city = normalize(address.city || address.municipality);
   return Boolean(city) && normalizedRuleLocations.some((location) => location.city === city);
 };
+
 const matchesRule = (value, rule) => {
   if (/^\d{4}-\d{4}$/.test(rule)) {
     const [start, end] = rule.split("-").map(Number);
@@ -44,16 +69,21 @@ const validatePostalCodeForAddress = (address = {}) => {
   const postalCode = String(address.postalCode || "").trim();
   if (!postalCode) return "ZIP code is required";
   if (!/^\d{4}$/.test(postalCode)) return "ZIP code must contain exactly 4 digits";
+  const code = String(address.municipalityCode || address.cityCode || "").trim();
+  const codeLocation = postalCodeLocationsByCode[code];
+  const hasLocationLabels = address.region && address.province && (address.city || address.municipality);
+  if (codeLocation && hasLocationLabels && keyFor(address) !== keyFor(addressForKey(codeLocation))) {
+    return "Selected city, province, and region do not match";
+  }
   const rules = getPostalCodeRules(address);
   if (!rules.length) {
-    // An exact entry with no published ZIP rule can share a name with another city.
     if (!Object.hasOwn(normalizedPostalCodeRules, keyFor(address)) && cityExistsAtAnotherLocation(address)) {
       return "Selected city, province, and region do not match";
     }
     return "";
   }
   if (rules.some((rule) => matchesRule(postalCode, rule))) return "";
-  return `ZIP code does not match ${address.city || "the selected city"}`;
+  return `ZIP code does not match ${address.city || address.municipality || "the selected city"}`;
 };
 
-module.exports = { getPostalCodeRules, validatePostalCodeForAddress };
+module.exports = { getPostalCodeRules, hasPostalCodeListing, getPostalCodeCoverageHint, validatePostalCodeForAddress };

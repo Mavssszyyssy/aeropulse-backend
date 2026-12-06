@@ -14,6 +14,7 @@ const { notifyOperationalStaff } = require("../services/operationalNotificationS
 const { resolveConfiguredBranch } = require("../services/branchCoverageService");
 const env = require("../config/env");
 const { validatePostalCodeForAddress } = require("../utils/postalCodeValidation");
+const { validateHumanText } = require("../domain/textFieldValidation");
 const {
   SHARED_DEMO_EMAIL,
   MAX_SHARED_DEMO_ACCOUNTS,
@@ -104,6 +105,9 @@ const validateAddress = (address = {}) => {
   }
   if (!address.street || !String(address.street).trim()) {
     errors.street = "Street address is required";
+  } else {
+    const streetError = validateHumanText(address.street, { max: 180, label: "Street address", kind: "address" });
+    if (streetError) errors.street = streetError;
   }
   if (!address.city || !String(address.city).trim()) {
     errors.city = "City is required";

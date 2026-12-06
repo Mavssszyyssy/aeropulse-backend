@@ -109,9 +109,10 @@ function validateHumanText(value, { max = 1000, label = "Text", kind = "note", m
   const lexical = words.filter((word) => /\p{L}/u.test(word));
   if (kind === "person" && /^\p{L}\.(?:\s+\p{L}\.)*$/u.test(text)) return "";
   if (kind === "location" && /^g\.s\.i\.s\.$/i.test(text)) return "";
-  // Apartments, lots and individual part numbers can be numeric. A narrative,
-  // person or geographic location must contain meaningful letters.
-  if (!lexical.length) return ["address", "identifier"].includes(kind) && words.length ? "" : invalid();
+  // Address fields may include house, block, and lot numbers, but must also
+  // identify a street, building, or locality. Numeric-only values such as "0"
+  // are not usable delivery addresses.
+  if (!lexical.length) return kind === "identifier" && words.length ? "" : invalid();
   const junk = lexical.filter((word) => mechanicalWord(word, kind));
   if (junk.length >= Math.ceil(lexical.length / 3)) return invalid();
   if (!lexical.some((word) => (/\p{L}[\p{L}\p{M}]/u.test(word) || (kind !== "person" && /\p{L}/u.test(word) && /\d/.test(word))) && !mechanicalWord(word, kind))) return invalid();
