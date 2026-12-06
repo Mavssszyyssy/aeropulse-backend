@@ -8,9 +8,12 @@ const words = (value) => String(value || "").normalize("NFKC").toLowerCase()
 const contains = (text, phrase) => Boolean(phrase) && ` ${text} `.includes(` ${phrase} `);
 const normalizeQuestion = (value) => words(value).replace(/\.$/, "");
 const stockQuestion = /\b(?:stocks?|availability|available|inventory|on hand|natitirang?|suplay|mayron|mayroon)\b/;
+const acCatalogItem = /\b(?:air\s*conditioners?|air\s*cons?|aircon(?:s)?|ac(?:s|\s*units?)?|products?|models?|catalog(?:ue)?)\b/;
+const countQuestion = /\b(?:how many|number of|count|ilan|ilang|gaano karami)\b/;
 const priceQuestion = /\b(?:price|prices|magkano|presyo|how much)\b/;
 const recommendationQuestion = /\b(?:recommend\w*|suggest\w*|best(?:\s*seller)?|bestseller|best selling|suitable|which one|choose|budget|affordable|cheapest|pinakamaganda|pinakamura|rekomenda|bagay|alin.*maganda)\b/;
 const detailsQuestion = /\b(?:compare|comparison|difference|differences|specs|specifications|features|details|kumpara|pagkakaiba|detalye)\b/;
+const branchInfoQuestion = /\b(?:branch|branches|sangay)\b.*\b(?:details?|information|info|contact|address|phone|email|hours|open|location|coverage|service area|nearby|nearest|closest|list|where|about|which|what|near|in|at|serve|serves|service|area|cover|covers|have)\b|\b(?:details?|information|info|contact|address|phone|email|hours|open|location|coverage|service area|nearby|nearest|closest|list|where|about|which|what|near|in|at|serve|serves|service|area|cover|covers|have)\b.*\b(?:branch|branches|sangay)\b/;
 const coverageQuestion = /\b(?:branches|coverage|service area|covered|sakop|sangay)\b|\b(?:where|location|address|nasaan|saan)\b.*\bbranch\b|\bdeliver\w*\s+(?:to|in)\b/;
 const otherWorkflow = /\b(?:orders?|cart|checkout|payments?|paymongo|gcash|account|password|login|notifications?|contact|support|service requests?|appointments?|bookings?|schedules?|slots?|technicians?|maintenance|service fees?|service cost|delivery fee|shipping fee|installation fee|refund|warranty claim|not cooling|leaking|leak|smoke|sparks|burning|breaker|tagas|tumutulo|maingay|noise|amoy sunog)\b/;
 const followUp = /^(?:how about|what about|and in|and|sa|paano naman (?:sa|ang)|(?:model|sku)\b)/;
@@ -21,15 +24,24 @@ const genericWords = new Set(("which what where is are has have a the for of thi
   "sangay may meron mayroon mayron ng ang mga ba lang po ilan natitira natitirang saan kumpara kaysa kay kesa dito lahat pang para magkano presyo price prices how").split(" "));
 
 const intentOf = (question) => {
-  if (otherWorkflow.test(question)) return "";
+  const branchInfo = branchInfoQuestion.test(question);
+  if (otherWorkflow.test(question) && !branchInfo) return "";
   if (/\b(?:inverter vs|inverter versus|non inverter)\b/.test(question)) return "";
+  const asksBranchStock = /\b(?:which|what|aling)\s+(?:active\s+)?branch\b/.test(question)
+    && /\b(?:stock|inventory|available|units?|most|more|pinakamarami|marami)\b/.test(question);
   const asksStock = stockQuestion.test(question) || /\b(?:do you have|may available|may stock|may tinda|may binebenta)\b/.test(question)
     || /\b(?:which branch|aling branch|aling sangay|saan)\b.*\b(?:have|has|may|meron|buy|bili|more|most|marami|madami)\b/.test(question);
-  return recommendationQuestion.test(question) ? "recommendation"
+  const asksCatalogList = acCatalogItem.test(question)
+    && (/\b(?:list|show|give me|what are|what|which|all|available|carry|sell|offer|tinda|ano ang)\b/.test(question));
+  return asksBranchStock ? "stock"
+    : countQuestion.test(question) && acCatalogItem.test(question) ? "count"
+    : recommendationQuestion.test(question) ? "recommendation"
+    : asksCatalogList ? "list"
     : asksStock ? "stock"
     : detailsQuestion.test(question) ? "details"
     : priceQuestion.test(question) ? "price"
-    : coverageQuestion.test(question) ? "coverage" : "";
+    : branchInfo || coverageQuestion.test(question) ? "coverage"
+    : "";
 };
 
 const capacityOf = (value) => normalizeQuestion(value).match(/\b(\d+(?:\.\d+)?)\s*(?:hp|horsepower)\b/)?.[1];
@@ -111,15 +123,21 @@ async function answerCustomerCatalogQuestion(message, history = [], language) {
   try {
     const [catalog, activeBranches] = await Promise.all([
       intent === "coverage" ? [] : Product.find({ isActive: { $ne: false } }).select("name brand sku specs category features price branchStock isActive").lean(),
-      intent !== "price" ? BranchCoverage.find({ active: true }).select("name coverageAreas").lean() : [],
+      intent !== "price" ? BranchCoverage.find({ active: true }).select("name coverageAreas nearbyBranches").lean() : [],
     ]);
     const products = catalog.filter(isCustomerCatalogProduct);
     const branches = activeBranches.map(({ name }) => name).sort((a, b) => a.localeCompare(b));
     const namedBranches = mentionedBranches(question, branches);
+    const matchingCoverageBranches = activeBranches.filter((branch) =>
+      (branch.coverageAreas || []).some((area) => contains(question, normalizeQuestion(area))));
+    const mentionedAreas = [...new Set(matchingCoverageBranches.flatMap((branch) =>
+      (branch.coverageAreas || []).filter((area) => contains(question, normalizeQuestion(area)))))];
     const latestMatches = findModels(question, products);
     const resolved = normalizeQuestion(resolveCustomerChatQuestion(message, turns));
     if (directIntent && !isCustomerChatInScope(resolved) && !latestMatches.length && !namedBranches.length) return null;
     const namedBrand = products.some(({ brand }) => contains(question, normalizeQuestion(brand)));
+    const knownBrands = [...new Set(products.map(({ brand }) => brand).filter(Boolean))];
+    const mentionedBrands = knownBrands.filter((brand) => contains(question, normalizeQuestion(brand)));
     if (contextual && !latestMatches.length && !namedBranches.length && !namedBrand
       && !followUp.test(question) && !/^\d+(?:\.\d+)?\s*hp\b/.test(question)
       && !(previousIntent === "recommendation" && budgetOf(question) != null)) return null;
@@ -127,20 +145,108 @@ async function answerCustomerCatalogQuestion(message, history = [], language) {
     const inheritModel = !latestMatches.length && !namedBrand && previousIntent && (contextual || generalStockQuestion(question, branches) || resolved !== question);
     const matches = inheritModel ? findModels(`${previousQuestion} ${question}`, products) : latestMatches;
     const previousBranches = inheritModel || contextual || resolved !== question ? mentionedBranches(previousQuestion, branches) : [];
-    const checkedBranches = namedBranches.length ? namedBranches : previousBranches.length ? previousBranches : branches;
+    const checkedBranches = namedBranches.length ? namedBranches
+      : matchingCoverageBranches.length ? matchingCoverageBranches.map((branch) => branch.name)
+        : previousBranches.length ? previousBranches : branches;
 
     if (intent === "coverage") {
-      const served = activeBranches.filter((branch) => namedBranches.includes(branch.name)
-        || (branch.coverageAreas || []).some((area) => contains(question, normalizeQuestion(area))));
-      const listed = served.length ? served : activeBranches;
+      const listed = namedBranches.length
+        ? activeBranches.filter((branch) => namedBranches.includes(branch.name))
+        : matchingCoverageBranches.length ? matchingCoverageBranches : activeBranches;
       if (!listed.length) return reply("I couldn’t verify the active branches right now. Please contact support.", "Hindi ko ma-verify ang mga aktibong branch ngayon. Makipag-ugnayan sa support.");
-      const summary = listed.slice(0, 6).map((branch) => `${branch.name}${branch.coverageAreas?.length ? ` — ${branch.coverageAreas.slice(0, 8).join(", ")}` : ""}`).join("\n");
+      const summary = listed.map((branch) => {
+        const areas = branch.coverageAreas?.length ? branch.coverageAreas.slice(0, 12).join(", ") : "No service areas are listed";
+        const nearby = branch.nearbyBranches?.length ? `Nearby branches: ${branch.nearbyBranches.join(", ")}` : "";
+        return `${branch.name} — ${[areas, nearby].filter(Boolean).join(" · ")}`;
+      }).join("\n");
+      const asksOfficeDetails = /\b(?:address|phone|email|contact|hours|opening|open|office)\b/.test(question);
+      const officeDetailsNote = asksOfficeDetails
+        ? " The branch records available to this assistant do not include verified office addresses, phone numbers, or opening hours. Please contact support to confirm those details."
+        : "";
+      const tagalogOfficeDetailsNote = asksOfficeDetails
+        ? " Walang verified na opisina address, phone number, o oras ng operasyon sa branch records na available sa assistant. Makipag-ugnayan sa support para makumpirma ang mga ito."
+        : "";
+      const asksForLocationMatch = /\b(?:branch|branches)\b.*\b(?:in|near|around)\b|\b(?:in|near|around)\b.*\b(?:branch|branches)\b/.test(question);
+      const unmatchedLocationNote = asksForLocationMatch && !namedBranches.length && !matchingCoverageBranches.length
+        ? " I couldn’t match the location in your question to a configured branch or service area."
+        : "";
+      const tagalogUnmatchedLocationNote = asksForLocationMatch && !namedBranches.length && !matchingCoverageBranches.length
+        ? " Hindi ko maitugma ang lokasyong tinanong mo sa naka-configure na branch o service area."
+        : "";
       return {
         text: filipino
-          ? `Mga aktibong branch at nakatalang service area:\n${summary}\nPiliin ang delivery address sa Shop para makumpirma ang branch at coverage. Para sa eksaktong address ng opisina, makipag-ugnayan sa support.`
-          : `Active branches and their listed service areas:\n${summary}\nChoose your delivery address in Shop to confirm the branch and coverage. Contact support for an exact office address.`,
+          ? `Mga aktibong branch at nakatalang lugar na siniserbisyuhan:\n${summary}\nPiliin ang delivery address sa Shop para makumpirma ang branch at coverage.${tagalogUnmatchedLocationNote}${tagalogOfficeDetailsNote}`
+          : `Active branches and their listed service areas:\n${summary}\nChoose your delivery address in Shop to confirm the branch and coverage.${unmatchedLocationNote}${officeDetailsNote}`,
         route: "/shop",
       };
+    }
+
+    if (intent === "list" || intent === "count") {
+      if (!branches.length) return reply(
+        "I couldn’t verify the current active branch stock. Please try again shortly or check the Shop.",
+        "Hindi ko ma-verify ang kasalukuyang stock ng mga aktibong branch. Subukan muli mamaya o tingnan ang Shop.",
+      );
+      const capacity = capacityOf(question);
+      const categories = ["split", "window", "floor", "portable"];
+      const category = categories.find((value) => contains(question, value));
+      const candidates = (latestMatches.length ? latestMatches : products.filter((product) =>
+        (!mentionedBrands.length || mentionedBrands.includes(product.brand))
+        && (!capacity || Number(capacityOf(product.specs) || product.specs) === Number(capacity))
+        && (!category || normalizeQuestion(product.category) === category)))
+        .filter((product) => (!mentionedBrands.length || mentionedBrands.includes(product.brand))
+          && (!capacity || Number(capacityOf(product.specs) || product.specs) === Number(capacity))
+          && (!category || normalizeQuestion(product.category) === category));
+      const scopedBranches = checkedBranches;
+      const unitsFor = (product) => scopedBranches.reduce((sum, branch) => sum + readBranchStock(product, branch), 0);
+      const available = candidates.filter((product) => unitsFor(product) > 0)
+        .sort((a, b) => normalizeQuestion(a.brand).localeCompare(normalizeQuestion(b.brand))
+          || normalizeQuestion(a.name).localeCompare(normalizeQuestion(b.name))
+          || normalizeQuestion(a.specs).localeCompare(normalizeQuestion(b.specs)));
+      const totalUnits = available.reduce((sum, product) => sum + unitsFor(product), 0);
+      const brandLabel = mentionedBrands.length ? `${mentionedBrands.join(", ")} ` : "";
+      const branchLabel = namedBranches.length
+        ? ` in ${namedBranches.join(", ")}`
+        : matchingCoverageBranches.length
+          ? ` in the branch${matchingCoverageBranches.length === 1 ? "" : "es"} serving ${mentionedAreas.join(", ")} (${matchingCoverageBranches.map((branch) => branch.name).join(", ")})`
+          : " across active branches";
+      const tagalogBranchLabel = namedBranches.length
+        ? ` sa ${namedBranches.join(", ")}`
+        : matchingCoverageBranches.length
+          ? ` sa branch${matchingCoverageBranches.length === 1 ? "" : "es"} na sumasakop sa ${mentionedAreas.join(", ")} (${matchingCoverageBranches.map((branch) => branch.name).join(", ")})`
+          : " sa mga aktibong branch";
+
+      if (intent === "count") {
+        const byBranch = scopedBranches.map((name) => ({
+          name,
+          units: available.reduce((sum, product) => sum + readBranchStock(product, name), 0),
+        }));
+        const branchSummary = byBranch.map(({ name, units }) => `${name} (${units})`).join(", ");
+        const availableModelCount = available.length;
+        const english = candidates.length
+          ? `The current catalog lists ${candidates.length} ${brandLabel}AC model${candidates.length === 1 ? "" : "s"}; ${availableModelCount} model${availableModelCount === 1 ? " has" : "s have"} stock, with ${totalUnits} available unit${totalUnits === 1 ? "" : "s"}${branchLabel}.${branchSummary ? ` Branch counts: ${branchSummary}.` : ""}`
+          : `I couldn’t find ${brandLabel}AC models in the current customer catalog.`;
+        const tagalog = candidates.length
+          ? `May ${candidates.length} modelo ng ${brandLabel}AC sa kasalukuyang katalogo; ${availableModelCount} modelo ang may stock, na may kabuuang ${totalUnits} available na unit${tagalogBranchLabel}.${branchSummary ? ` Bilang bawat branch: ${branchSummary}.` : ""}`
+          : `Wala akong mahanap na modelo ng ${brandLabel}AC sa kasalukuyang katalogo.`;
+        return reply(english, tagalog);
+      }
+
+      if (!available.length) return reply(
+        `I couldn’t find any ${brandLabel}AC models with available stock${branchLabel}. Check the Shop for the current catalog or try another branch.`,
+        `Wala akong nakitang ${brandLabel}AC na may available na stock${tagalogBranchLabel}. Tingnan ang Shop para sa kasalukuyang katalogo o pumili ng ibang branch.`,
+      );
+      const lines = available.map((product) => {
+        const branchStock = scopedBranches.map((name) => ({ name, units: readBranchStock(product, name) })).filter(({ units }) => units > 0);
+        const price = priceOf(product);
+        return `• ${modelLabel(product)}${price == null ? "" : ` — ${peso.format(price)}`} — ${unitsFor(product)} available unit${unitsFor(product) === 1 ? "" : "s"} (${branchStock.map(({ name, units }) => `${name}: ${units}`).join(", ")})`;
+      });
+      const branchScopeLabel = namedBranches.length ? ` in ${namedBranches.join(", ")}`
+        : matchingCoverageBranches.length ? ` in the branch${matchingCoverageBranches.length === 1 ? "" : "es"} serving ${mentionedAreas.join(", ")} (${matchingCoverageBranches.map((branch) => branch.name).join(", ")})`
+          : "";
+      const tagalogBranchScopeLabel = namedBranches.length || matchingCoverageBranches.length ? tagalogBranchLabel : "";
+      const prefix = `Available ${brandLabel}AC models${branchScopeLabel} (${available.length} model${available.length === 1 ? "" : "s"}; ${totalUnits} units):`;
+      const tagalogPrefix = `Mga available na modelo ng ${brandLabel}AC${tagalogBranchScopeLabel} (${available.length} modelo; ${totalUnits} unit):`;
+      return reply(`${prefix}\n${lines.join("\n")}\nStock and prices are from the current catalog; open Shop to browse and confirm before ordering.`, `${tagalogPrefix}\n${lines.join("\n")}\nMula sa kasalukuyang katalogo ang stock at presyo; buksan ang Shop para tingnan at kumpirmahin bago umorder.`);
     }
 
     if (intent === "recommendation" || intent === "details") {
