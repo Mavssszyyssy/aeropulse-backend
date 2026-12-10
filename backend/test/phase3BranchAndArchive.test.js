@@ -125,6 +125,7 @@ test('authorized administrator onboarding hashes credentials and blocks duplicat
   await createStaff(request, res);
   assert.equal(res.statusCode, 201);
   assert.equal(saved.role, 'admin');
+  assert.deepEqual(saved.registrationDevice, { platform: 'staff_created' });
   assert.equal(saved.assignedBranch, 'Bulacan');
   assert.equal(saved.isFirstLogin, true);
   assert.notEqual(saved.passwordHash, res.body.tempPassword);

@@ -3,6 +3,7 @@ const {
   normalizeOptionalIdentity,
 } = require("../utils/optionalIdentity");
 const { buildEmailIdentityKey } = require("../domain/demoStaffPolicy");
+const { REGISTRATION_PLATFORMS, REGISTRATION_BROWSERS } = require("../domain/accountRegistrationDevice");
 
 const addressSchema = new mongoose.Schema(
   {
@@ -180,6 +181,15 @@ const userSchema = new mongoose.Schema(
       enum: ["social_media", "google", "friend_referral", "walk_in", "other", "paid_advertisement", "direct_organic", "unknown"],
       default: "unknown",
     },
+    registrationDevice: {
+      type: new mongoose.Schema({
+        platform: { type: String, enum: REGISTRATION_PLATFORMS, required: true },
+        browser: { type: String, enum: REGISTRATION_BROWSERS },
+      }, { _id: false }),
+      default: undefined,
+      immutable: true,
+      select: false,
+    },
     lastLogin: { type: Date },
     failedLoginAttempts: { type: Number, default: 0 },
     lockoutUntil: { type: Date, default: null },
@@ -262,6 +272,7 @@ userSchema.set("toJSON", {
     delete ret.failedLoginAttempts;
     delete ret.lockoutUntil;
     delete ret.deletionRequest;
+    delete ret.registrationDevice;
     return ret;
   },
 });

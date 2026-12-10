@@ -95,22 +95,31 @@ test("approval submits cleanup, account deletion, and audit through the same dat
 });
 
 test("the directory paginates and returns only the allowed identity fields", async (t) => {
-  const account = new User({ role: "customer", email: "mina@example.test", alias: "mina.reyes", passwordHash: "unused" });
+  const account = new User({
+    role: "customer", email: "mina@example.test", alias: "mina.reyes", passwordHash: "unused",
+    registrationDevice: { platform: "desktop_web", browser: "edge" },
+  }).toObject();
+  const historicalAccount = new User({ role: "customer", alias: "historical" }).toObject();
   let skipped;
   t.mock.method(User, "find", (filter) => {
     assert.equal(filter.role, "customer");
     assert.equal(filter.$or[0].username.test("mina.reyes"), true);
     assert.equal(filter.$or[0].username.test("minaxreyes"), false);
-    return { select: () => ({ sort: () => ({ skip: (count) => {
-      skipped = count;
-      return { limit: () => ({ lean: async () => [account] }) };
-    } }) }) };
+    return { select: (fields) => {
+      assert.match(fields, /\+registrationDevice\b/);
+      return { sort: () => ({ skip: (count) => {
+        skipped = count;
+        return { limit: () => ({ lean: async () => [account, historicalAccount] }) };
+      } }) };
+    } };
   });
   t.mock.method(User, "countDocuments", async () => 28);
   const res = await listAccountDirectory({ query: { page: "2", role: "customer", search: "mina.reyes" } }, response());
   assert.equal(skipped, 25);
   assert.equal(res.body.accounts[0].username, "mina.reyes");
   assert.equal(res.body.accounts[0].role, "customer");
+  assert.deepEqual(res.body.accounts[0].registrationDevice, { platform: "desktop_web", browser: "edge" });
+  assert.equal(res.body.accounts[1].registrationDevice, null);
   assert.equal("passwordHash" in res.body.accounts[0], false);
   assert.equal("address" in res.body.accounts[0], false);
 });
