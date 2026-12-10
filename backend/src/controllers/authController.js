@@ -283,7 +283,6 @@ const checkAliasAvailability = async (req, res) => {
 
 const { validateRegistrationConsent, registrationConsentRecord } = require("../domain/registrationConsent");
 const { acquisitionFromTracking } = require("../domain/acquisitionAttribution");
-const { accountRegistrationDevice } = require("../domain/accountRegistrationDevice");
 const register = async (req, res) => {
   const {
     name_first,
@@ -426,7 +425,6 @@ const register = async (req, res) => {
       // account or choose its own branch. Staff are created by Super Admin.
       role: "customer",
       sourceOfAcquisition: acquisitionFromTracking(req.body.registrationAttribution),
-      registrationDevice: accountRegistrationDevice(req.body.registrationAppPlatform, req.headers),
       assignedBranch,
       activeBranch: assignedBranch,
       address: addressString,

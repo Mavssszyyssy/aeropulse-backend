@@ -1068,7 +1068,6 @@ const accountSummary = (user) => ({
   email: user.email || "",
   role: user.role,
   createdAt: user.createdAt || null,
-  registrationDevice: user.registrationDevice || null,
   status: user.accountStatus || "active",
   deletionRequestedAt: user.deletionRequest?.requestedAt || null,
   deletionRequestId: user.deletionRequest?._id ? String(user.deletionRequest._id) : null,
@@ -1094,7 +1093,7 @@ const listAccountDirectory = async (req, res) => {
   }
 
   const [accounts, total, pendingCount] = await Promise.all([
-    User.find(filter).select(`${ACCOUNT_DIRECTORY_FIELDS} +registrationDevice`)
+    User.find(filter).select(ACCOUNT_DIRECTORY_FIELDS)
       .sort(req.query.pending === "true" ? { "deletionRequest.requestedAt": 1, _id: 1 } : { createdAt: -1, _id: -1 })
       .skip((page - 1) * ACCOUNT_PAGE_SIZE).limit(ACCOUNT_PAGE_SIZE).lean(),
     User.countDocuments(filter),

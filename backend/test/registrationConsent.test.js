@@ -9,8 +9,6 @@ const OtpRequest = require('../src/models/OtpRequest');
 const BranchCoverage = require('../src/models/BranchCoverage');
 const { clearBranchCoverageCache } = require('../src/services/branchCoverageService');
 const auth = require('../src/controllers/authController');
-const { accountRegistrationDevice } = require('../src/domain/accountRegistrationDevice');
-const { hashVerificationCode } = require('../src/services/emailVerificationService');
 const { LEGAL_VERSION, validateRegistrationConsent } = require('../src/domain/registrationConsent');
 const agreed = { version: LEGAL_VERSION, app: true, service: true, warranty: true, privacy: true };
 const response = () => ({ statusCode: 200, status(n) { this.statusCode = n; return this; }, json(body) { this.body = body; return this; } });
@@ -34,69 +32,6 @@ test('registration persists server-stamped acceptance, ignoring forged timestamp
   assert.equal(saved.legalConsent.version,LEGAL_VERSION); assert.ok(saved.legalConsent.acceptedAt.getTime()>=start);
   assert.equal(saved.role,'customer');
   assert.equal(new User({}).legalConsent,undefined); // No invented acceptance for older accounts.
-});
-
-test("registration classifies browsers and existing native clients without storing user-agent strings", () => {
-  const variants = [
-    ["Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/128.0 Safari/537.36 Edg/128.0", { platform: "desktop_web", browser: "edge" }],
-    ["Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/128.0 Mobile Safari/537.36", { platform: "mobile_web", browser: "chrome" }],
-    ["Mozilla/5.0 (iPad) AppleWebKit/605.1 Version/17.5 Mobile/15E148 Safari/604.1", { platform: "tablet_web", browser: "safari" }],
-    ["Mozilla/5.0 (iPhone) AppleWebKit/605.1 CriOS/128.0 Mobile/15E148 Safari/604.1", { platform: "mobile_web", browser: "chrome" }],
-    ["Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 SamsungBrowser/26.0 Chrome/128.0 Mobile Safari/537.36", { platform: "mobile_web", browser: "samsung_internet" }],
-    ["okhttp/4.9.2", { platform: "android_app" }],
-    ["ColdAir/1 CFNetwork/1490 Darwin/23.0", { platform: "ios_app" }],
-    ["custom-client/1.0", undefined],
-  ];
-  for (const [userAgent, expected] of variants) {
-    assert.deepEqual(accountRegistrationDevice({ platform: "staff_created" }, { "user-agent": userAgent }), expected);
-  }
-  assert.deepEqual(accountRegistrationDevice(undefined, {
-    "sec-ch-ua-mobile": "?0", "sec-ch-ua-platform": '"Android"',
-  }), { platform: "tablet_web" });
-});
-
-test("a customer keeps their original registration device after verifying sign-in on a different device", async (t) => {
-  let registered;
-  t.mock.method(User, "create", async (data) => {
-    registered = new User(data);
-    await registered.validate();
-    return registered;
-  });
-  t.mock.method(OtpRequest, "deleteMany", async () => ({}));
-  const created = response();
-  await auth.register({
-    body: { ...body(agreed), registrationAppPlatform: "ios", registrationDevice: { platform: "staff_created" } },
-    headers: { "user-agent": "generic native client" },
-  }, created);
-  assert.equal(created.statusCode, 200);
-  assert.deepEqual(registered.registrationDevice.toObject(), { platform: "ios_app" });
-  assert.equal(created.body.user.registrationDevice, undefined);
-
-  const existing = User.hydrate(registered.toObject());
-  const challenge = {
-    accountId: existing.id, challengeId: "another-device", email: existing.email, action: "login_verification", code: "123456",
-  };
-  const otp = { _id: "fixture-otp", codeHash: hashVerificationCode(challenge), expiresAt: new Date(Date.now() + 60_000) };
-  t.mock.method(User, "findById", async () => existing);
-  t.mock.method(OtpRequest, "findOne", () => ({ sort: async () => otp }));
-  t.mock.method(OtpRequest, "findOneAndUpdate", async () => otp);
-  t.mock.method(existing, "save", async () => {
-    assert.equal(existing.isModified("registrationDevice"), false);
-  });
-  const signIn = response();
-  await auth.verifyLoginEmail({
-    headers: { "user-agent": "okhttp/4.9.2" },
-    body: {
-      code: challenge.code,
-      challengeToken: jwt.sign({
-        purpose: "login_email_verification", sub: existing.id, jti: challenge.challengeId, securityVersion: 0,
-      }, env.jwtSecret),
-    },
-  }, signIn);
-  assert.equal(signIn.statusCode, 200);
-  assert.ok(existing.lastLogin);
-  assert.equal(existing.registrationDevice.platform, "ios_app");
-  assert.equal(signIn.body.user.registrationDevice, undefined);
 });
 test('registration stores the delivery contact on the saved address and rejects invalid phone or ZIP', async (t) => {
   const address = {
