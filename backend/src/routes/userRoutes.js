@@ -18,6 +18,10 @@ const {
   updateNotifications,
   changePassword,
   deleteAccount,
+  deletionStatus,
+  listAccountDirectory,
+  listAccountAudit,
+  reviewDeletionRequest,
   unlockUser,
   updateUserStatus,
   deleteUserById,
@@ -25,6 +29,7 @@ const {
 
 const { createStaff } = require("../controllers/staffController");
 const { limitTextFields } = require("../middleware/limitTextFields");
+const { createMemoryRateLimit } = require("../middleware/requestRateLimit");
 
 const router = express.Router();
 
@@ -37,6 +42,13 @@ const addressText = limitTextFields({
 const profileText = limitTextFields({
   address: [220, "Address"],
   email: [254, "Email address"],
+});
+const limitDeletionConfirmation = createMemoryRateLimit({
+  scope: "account-deletion-confirmation",
+  windowMs: 10 * 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => String(req.authUser._id),
+  message: "Too many deletion requests. Please try again in a few minutes.",
 });
 
 router.use(requireAuth);
@@ -62,8 +74,14 @@ router.delete("/addresses/:addressId", deleteAddress);
 router.patch("/addresses/:addressId/default", setDefaultAddress);
 
 router.patch("/password", changePassword);
-router.delete("/account", deleteAccount);
-router.delete("/me", deleteAccount);
+router.get("/account/deletion-request", deletionStatus);
+router.post("/account/deletion-request", limitDeletionConfirmation, deleteAccount);
+router.get("/account-directory", allowRoles("superadmin"), listAccountDirectory);
+router.get("/account-directory/audit", allowRoles("superadmin"), listAccountAudit);
+router.post("/account-directory/:id/deletion-request", allowRoles("admin", "superadmin"), deleteUserById);
+router.patch("/account-directory/:id/deletion-request", allowRoles("superadmin"), reviewDeletionRequest);
+router.delete("/account", limitDeletionConfirmation, deleteAccount);
+router.delete("/me", limitDeletionConfirmation, deleteAccount);
 
 router.get("/", allowRoles("admin", "superadmin"), listUsers);
 router.get("/:id/profile", allowRoles("admin", "superadmin"), getProfileById);

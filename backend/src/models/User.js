@@ -220,6 +220,14 @@ const userSchema = new mongoose.Schema(
     },
     isDeleted: { type: Boolean, default: false, index: true },
     deletedAt: { type: Date, default: null },
+    deletionRequest: {
+      type: new mongoose.Schema({
+        requestedAt: { type: Date, required: true },
+        requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+      }),
+      select: false,
+      default: undefined,
+    },
 
     isFirstLogin: { type: Boolean, default: false }, // For staff onboarding
     technicianOnboardedAt: { type: Date, default: null },
@@ -232,6 +240,8 @@ userSchema.index({ role: 1, accountStatus: 1, isDeleted: 1, createdAt: -1 });
 userSchema.index({ assignedBranch: 1, role: 1, accountStatus: 1 });
 userSchema.index({ activeBranch: 1, role: 1, accountStatus: 1 });
 userSchema.index({ lastLogin: -1 });
+userSchema.index({ createdAt: -1, _id: -1 });
+userSchema.index({ "deletionRequest.requestedAt": 1 }, { sparse: true });
 userSchema.index({ expoPushTokens: 1 }, { sparse: true });
 
 userSchema.pre("validate", function assignEmailIdentityKey() {
@@ -251,6 +261,7 @@ userSchema.set("toJSON", {
     delete ret.sharedDemoEmailApproved;
     delete ret.failedLoginAttempts;
     delete ret.lockoutUntil;
+    delete ret.deletionRequest;
     return ret;
   },
 });

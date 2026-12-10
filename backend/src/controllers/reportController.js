@@ -383,7 +383,13 @@ const getAuditLogs = async (req, res) => {
     if (userFilter) match.user = userFilter;
     if (actionFilter) match.action = actionFilter;
     const activeBranch = req.authUser?.role === "superadmin" ? "" : String(req.activeBranch || "");
-    if (activeBranch) match.branch = activeBranch;
+    if (req.authUser?.role !== "superadmin") {
+      match.action = {
+        ...(actionFilter ? { $eq: actionFilter } : {}),
+        $nin: ["account_deletion_requested", "account_deletion_approved", "account_deletion_rejected"],
+      };
+      if (activeBranch) match.branch = activeBranch;
+    }
     const logs = await AuditLog.find(match).populate("user", "name email").sort({ createdAt: -1 }).limit(limit).skip(skip).lean();
     const total = await AuditLog.countDocuments(match);
     return res.json({

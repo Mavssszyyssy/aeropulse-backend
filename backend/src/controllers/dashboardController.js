@@ -2,7 +2,7 @@ const User = require("../models/User");
 const Task = require("../models/Task");
 const Order = require("../models/Order");
 const ServiceRequest = require("../models/ServiceRequest");
-const { DEFAULT_BUSINESS_TIME_ZONE } = require("../utils/dateTime");
+const { DEFAULT_BUSINESS_TIME_ZONE, formatDateKeyInTimeZone } = require("../utils/dateTime");
 const { resolveReportRange } = require("../domain/operationalReports");
 const { BRANCHES } = require("../domain/branchRouting");
 const { summarizeAcquisitionRows } = require("../domain/acquisitionAttribution");
@@ -60,7 +60,7 @@ const trimmedStringExpression = (value, fallback = "") => ({
 
 const buildCommerceAnalyticsPipeline = (branch = "", range = null) => {
   const timeZone = process.env.APP_TIME_ZONE || DEFAULT_BUSINESS_TIME_ZONE;
-  const salesDate = { $ifNull: ["$paymongo.paidAt", { $ifNull: ["$xendit.paidAt", "$createdAt"] }] };
+  const salesDate = { $ifNull: ["$paymongo.paidAt", "$xendit.paidAt", "$codCollection.collectedAt", "$createdAt"] };
   const year = { $year: { date: salesDate, timezone: timeZone } };
   const month = { $month: { date: salesDate, timezone: timeZone } };
 
@@ -355,17 +355,18 @@ const activeTechnicianQuery = (activeBranch = "") => {
   return techQuery;
 };
 
-const getTechnicianKPIs = async (activeBranch = "") => {
-  const techQuery = activeTechnicianQuery(activeBranch);
+const getTechnicianKPIs = async (activeBranch = "", { strictBranch = false } = {}) => {
+  const branchScope = strictBranch && activeBranch ? activeBranch : "";
+  const techQuery = branchScope
+    ? { ...activeTechnicianQuery(), assignedBranch: branchScope }
+    : activeTechnicianQuery(activeBranch);
   const technicians = await User.find(techQuery)
     .select("name name_first name_last email activeBranch assignedBranch")
     .lean();
-  const today = startOfToday();
-  const weekStart = new Date(Date.now() - 7 * DAY_MS);
-  weekStart.setHours(0, 0, 0, 0);
-  const monthStart = new Date();
-  monthStart.setDate(1);
-  monthStart.setHours(0, 0, 0, 0);
+  const dateKey = formatDateKeyInTimeZone(new Date(), DEFAULT_BUSINESS_TIME_ZONE);
+  const today = new Date(`${dateKey}T00:00:00+08:00`);
+  const weekStart = new Date(today.getTime() - 6 * DAY_MS);
+  const monthStart = new Date(`${dateKey.slice(0, 7)}-01T00:00:00+08:00`);
 
   // One grouped task read replaces three count queries per technician. This
   // keeps dashboard latency stable as branches add more technicians.
@@ -376,7 +377,8 @@ const getTechnicianKPIs = async (activeBranch = "") => {
         $match: {
           assignedTechnicianId: { $in: technicianIds },
           status: "completed",
-          completedAt: { $gte: monthStart },
+          ...(branchScope ? { branch: branchScope } : {}),
+          completedAt: { $gte: monthStart < weekStart ? monthStart : weekStart },
         },
       },
       {
@@ -384,7 +386,7 @@ const getTechnicianKPIs = async (activeBranch = "") => {
           _id: "$assignedTechnicianId",
           completedToday: { $sum: { $cond: [{ $gte: ["$completedAt", today] }, 1, 0] } },
           completedWeek: { $sum: { $cond: [{ $gte: ["$completedAt", weekStart] }, 1, 0] } },
-          completedMonth: { $sum: 1 },
+          completedMonth: { $sum: { $cond: [{ $gte: ["$completedAt", monthStart] }, 1, 0] } },
         },
       },
     ])
@@ -467,16 +469,18 @@ const getAdminDashboard = async (activeBranch = "", { includeAllTechnicians = fa
 
 const getSuperAdminDashboard = async ({ includeAllTechnicians = false, branch = "", range = null } = {}) => {
   const oneDayAgo = new Date(Date.now() - DAY_MS);
-  const customerScope = branch ? { activeBranch: branch } : {};
+  const currentAccounts = { isDeleted: { $ne: true }, accountStatus: { $ne: "deleted" } };
+  const customerScope = { ...currentAccounts, ...(branch ? { activeBranch: branch } : {}) };
+  const staffScope = { ...currentAccounts, ...(branch ? { assignedBranch: branch } : {}) };
   const [totalUsers, admins, technicians, customers, recentlyActiveUsers, commerce, customerAcquisition, technicianKPIs] = await Promise.all([
     User.countDocuments(customerScope),
-    User.countDocuments({ role: { $in: ["admin", "superadmin"] }, ...(branch ? { assignedBranch: branch } : {}) }),
-    User.countDocuments({ role: "technician", ...(branch ? { assignedBranch: branch } : {}) }),
+    User.countDocuments({ ...staffScope, role: { $in: ["admin", "superadmin"] } }),
+    User.countDocuments({ ...staffScope, role: "technician" }),
     User.countDocuments({ role: "customer", ...customerScope }),
     User.countDocuments({ lastLogin: { $gte: oneDayAgo }, ...customerScope }),
     getCommerceAnalytics(branch, range),
     getCustomerAcquisitionBySource(branch, range),
-    getTechnicianKPIs(branch),
+    getTechnicianKPIs(branch, { strictBranch: true }),
   ]);
   return {
     stats: { totalUsers, admins, technicians, customers, customerAcquisitionTotal: customerAcquisition.reduce((sum, item) => sum + item.count, 0), recentlyActiveUsers, totalSales: commerce.summary.revenue, totalOrders: commerce.summary.totalOrders, paidOrders: commerce.summary.paidOrders, cancelledOrders: commerce.summary.cancelledOrders, averageOrderValue: commerce.summary.averageOrderValue, branchLabel: branch || "All branches" },
@@ -491,7 +495,7 @@ const getMyDashboard = async (req, res) => {
     const from = String(req.query?.from || "").trim();
     const to = String(req.query?.to || "").trim();
     if (Boolean(from) !== Boolean(to)) return res.status(400).json({ message: "Select both From and To dates." });
-    const range = from && to ? resolveReportRange({ from, to }) : null;
+    const range = from && to ? resolveReportRange({ from, to }, new Date(), { useManilaDates: true }) : null;
     const requestedBranch = String(req.query?.branch || "").trim();
     if (role === "superadmin" && requestedBranch && requestedBranch !== "all" && !BRANCHES.includes(requestedBranch)) return res.status(400).json({ message: "Select an active branch." });
     const branch = role === "superadmin" && requestedBranch !== "all" ? requestedBranch : "";

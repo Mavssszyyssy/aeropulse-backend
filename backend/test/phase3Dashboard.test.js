@@ -14,6 +14,11 @@ test('branch and custom dates constrain the same order aggregation before sales 
   assert.deepEqual(buildCommerceAnalyticsPipeline()[0].$match, {});
 });
 
+test('COD revenue is grouped by the collection date before falling back to the order date', () => {
+  const dates = buildCommerceAnalyticsPipeline()[1].$set._analyticsSalesDate;
+  assert.deepEqual(dates.$ifNull, ['$paymongo.paidAt', '$xendit.paidAt', '$codCollection.collectedAt', '$createdAt']);
+});
+
 test('empty branch and paid-product facets preserve zero totals and actual quantities', () => {
   const empty = normalizeCommerceAnalytics({});
   assert.equal(empty.summary.revenue, 0);
@@ -100,4 +105,42 @@ test('dashboard rejects invalid branches and dates without running database work
     await getMyDashboard({ authUser: { role: 'superadmin' }, query }, res);
     assert.equal(res.statusCode, 400);
   }
+});
+
+test('Superadmin date and branch filters keep Manila midnights and branch work orders aligned', async (t) => {
+  const User = require('../src/models/User');
+  const Order = require('../src/models/Order');
+  const Task = require('../src/models/Task');
+  const technicianId = 'technician-fixture';
+  let commerceMatch;
+  let acquisitionMatch;
+  let completedTaskMatch;
+  t.mock.method(User, 'countDocuments', async () => 0);
+  t.mock.method(User, 'find', (query) => {
+    assert.equal(query.assignedBranch, 'Bulacan');
+    assert.equal(query.$or, undefined);
+    return { select: () => ({ lean: async () => [{ _id: technicianId, name: 'Technician' }] }) };
+  });
+  t.mock.method(User, 'aggregate', async (pipeline) => {
+    acquisitionMatch = pipeline[0].$match.createdAt;
+    return [];
+  });
+  t.mock.method(Order, 'aggregate', async (pipeline) => {
+    commerceMatch = pipeline.find((stage) => stage.$match?._analyticsSalesDate).$match._analyticsSalesDate;
+    return [];
+  });
+  t.mock.method(Task, 'aggregate', async (pipeline) => {
+    completedTaskMatch = pipeline[0].$match;
+    return [];
+  });
+  const res = response();
+  await getMyDashboard({ authUser: { role: 'superadmin' }, query: { branch: 'Bulacan', from: '2025-10-01', to: '2025-10-01' } }, res);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(commerceMatch, {
+    $gte: new Date('2025-09-30T16:00:00.000Z'),
+    $lte: new Date('2025-10-01T15:59:59.999Z'),
+  });
+  assert.deepEqual(acquisitionMatch, commerceMatch);
+  assert.equal(completedTaskMatch.branch, 'Bulacan');
+  assert.deepEqual(completedTaskMatch.assignedTechnicianId, { $in: [technicianId] });
 });

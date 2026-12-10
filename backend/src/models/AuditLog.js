@@ -20,6 +20,9 @@ const auditLogSchema = new mongoose.Schema(
         "low_stock_alert",
         "user_registered",
         "user_login",
+        "account_deletion_requested",
+        "account_deletion_approved",
+        "account_deletion_rejected",
         "order_refund_review_updated",
         "order_cancellation_requested",
         "order_lifecycle_updated",
@@ -67,6 +70,7 @@ auditLogSchema.index({ createdAt: -1 });
 auditLogSchema.index({ branch: 1, createdAt: -1 });
 auditLogSchema.index({ user: 1, createdAt: -1 });
 auditLogSchema.index({ action: 1, createdAt: -1 });
+auditLogSchema.index({ entityId: 1, action: 1, createdAt: -1 });
 
 auditLogSchema.set("toJSON", {
   transform: (_doc, ret) => {

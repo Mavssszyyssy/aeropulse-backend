@@ -1,5 +1,7 @@
 const bcrypt = require("bcryptjs");
+const mongoose = require("mongoose");
 const User = require("../models/User");
+const AuditLog = require("../models/AuditLog");
 const { getPasswordIdentity, validateAccountPassword } = require("../domain/passwordStrength");
 const { validatePersonName } = require("../domain/personNameValidation");
 const { validateAccountSuffix } = require("../domain/accountSuffix");
@@ -954,263 +956,349 @@ const changePassword = async (req, res) => {
   });
 };
 
-const anonymizeRelatedData = async (userId) => {
+const anonymizeRelatedData = async (userId, session) => {
   const maskedName = "Deleted User";
   const userIdText = String(userId);
-  await Promise.all([
-    Order.updateMany(
-      { customer: userId },
-      {
-        $set: {
-          customer: null,
-          customerName: maskedName,
-          "address.name": maskedName,
-          "address.phone": "",
-          "address.street": "Removed with deleted account",
-          "address.barangay": "",
-          "address.city": "",
-          "address.province": "",
-          "address.region": "",
-          "address.postalCode": "",
-        },
+  await Order.updateMany(
+    { customer: userId },
+    {
+      $set: {
+        customer: null,
+        customerName: maskedName,
+        "address.name": maskedName,
+        "address.phone": "",
+        "address.street": "Removed with deleted account",
+        "address.barangay": "",
+        "address.city": "",
+        "address.province": "",
+        "address.region": "",
+        "address.postalCode": "",
       },
-    ),
-    Unit.updateMany(
-      { customer: userId },
-      {
-        $set: {
-          customerName: maskedName,
-          status: "retired",
-          "warranty.status": "void",
-        },
+    },
+    { session },
+  );
+  await Unit.updateMany(
+    { customer: userId },
+    {
+      $set: {
+        customerName: maskedName,
+        status: "retired",
+        "warranty.status": "void",
       },
-    ),
-    ServiceRequest.updateMany(
-      { $or: [{ createdBy: userId }, { customerId: userIdText }] },
-      {
-        $set: {
-          customer: maskedName,
-          customerEmail: "",
-          customerPhone: "",
-          address: "Removed with deleted account",
-        },
-        $unset: {
-          "payload.customerEmail": "",
-          "payload.customerPhone": "",
-          "payload.address": "",
-        },
+    },
+    { session },
+  );
+  await ServiceRequest.updateMany(
+    { $or: [{ createdBy: userId }, { customerId: userIdText }] },
+    {
+      $set: {
+        customer: maskedName,
+        customerEmail: "",
+        customerPhone: "",
+        address: "Removed with deleted account",
       },
-    ),
-    Task.updateMany(
-      { $or: [{ customerId: userIdText }, { "payload.customerId": userIdText }, { "payload.userId": userIdText }] },
-      {
-        $set: {
-          customer: maskedName,
-          customerEmail: "",
-          customerPhone: "",
-          address: "Removed with deleted account",
-        },
-        $unset: {
-          "payload.customerEmail": "",
-          "payload.customerPhone": "",
-          "payload.address": "",
-        },
+      $unset: {
+        "payload.customerEmail": "",
+        "payload.customerPhone": "",
+        "payload.address": "",
       },
-    ),
-    ContactMessage.updateMany(
-      { customer: userId },
-      [{
-        $set: {
-          hiddenFromOperationalInbox: true,
-          customerName: maskedName,
-          email: "",
-          phone: "",
-          subject: "Deleted account conversation",
-          message: "Message removed with deleted account.",
-          adminReply: "",
-          timeline: {
-            $map: {
-              input: { $cond: [{ $isArray: "$timeline" }, "$timeline", []] },
-              as: "event",
-              in: { $mergeObjects: ["$$event", { note: "Conversation removed with deleted account.", actorName: maskedName }] },
-            },
+    },
+    { session },
+  );
+  await Task.updateMany(
+    { $or: [{ customerId: userIdText }, { "payload.customerId": userIdText }, { "payload.userId": userIdText }] },
+    {
+      $set: {
+        customer: maskedName,
+        customerEmail: "",
+        customerPhone: "",
+        address: "Removed with deleted account",
+      },
+      $unset: {
+        "payload.customerEmail": "",
+        "payload.customerPhone": "",
+        "payload.address": "",
+      },
+    },
+    { session },
+  );
+  await ContactMessage.updateMany(
+    { customer: userId },
+    [{
+      $set: {
+        hiddenFromOperationalInbox: true,
+        customerName: maskedName,
+        email: "",
+        phone: "",
+        subject: "Deleted account conversation",
+        message: "Message removed with deleted account.",
+        adminReply: "",
+        timeline: {
+          $map: {
+            input: { $cond: [{ $isArray: "$timeline" }, "$timeline", []] },
+            as: "event",
+            in: { $mergeObjects: ["$$event", { note: "Conversation removed with deleted account.", actorName: maskedName }] },
           },
         },
-      }],
-    ),
-    Notification.deleteMany({ user: userId }),
+      },
+    }],
+    { session },
+  );
+  await Notification.deleteMany({ user: userId }, { session });
+};
+
+const ACCOUNT_DELETION_EVENTS = [
+  "account_deletion_requested", "account_deletion_approved", "account_deletion_rejected",
+];
+const ACCOUNT_DIRECTORY_FIELDS = "username alias aliasDisplay email createdAt role accountStatus +deletionRequest";
+const existingAccount = { isDeleted: { $ne: true }, accountStatus: { $ne: "deleted" } };
+const pageNumber = (value) => Math.min(100000, Math.max(1, Math.floor(Number(value) || 1)));
+const ACCOUNT_PAGE_SIZE = 25;
+
+const deletionEligibilityError = (user) => {
+  if (user.role === "superadmin") return "Superadmin accounts are protected from this deletion workflow.";
+  if (isProtectedDemoStaff(user)) return "This seeded presentation account is protected and cannot be deleted.";
+  return "";
+};
+
+const accountUsername = (user) => user?.aliasDisplay || user?.alias || user?.username || "";
+const accountSummary = (user) => ({
+  id: String(user._id),
+  username: accountUsername(user),
+  email: user.email || "",
+  role: user.role,
+  createdAt: user.createdAt || null,
+  status: user.accountStatus || "active",
+  deletionRequestedAt: user.deletionRequest?.requestedAt || null,
+  deletionRequestId: user.deletionRequest?._id ? String(user.deletionRequest._id) : null,
+  deletionRestriction: deletionEligibilityError(user),
+});
+
+const listAccountDirectory = async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const page = pageNumber(req.query.page);
+  const role = typeof req.query.role === "string" ? req.query.role : "";
+  const search = sanitizeText(req.query.search, 254);
+  const filter = { ...existingAccount };
+  if (role) {
+    if (!User.schema.path("role").enumValues.includes(role)) {
+      return res.status(400).json({ message: "Invalid account role." });
+    }
+    filter.role = role;
+  }
+  if (req.query.pending === "true") filter["deletionRequest.requestedAt"] = { $exists: true };
+  if (search) {
+    const match = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    filter.$or = ["username", "alias", "email"].map((field) => ({ [field]: match }));
+  }
+
+  const [accounts, total, pendingCount] = await Promise.all([
+    User.find(filter).select(ACCOUNT_DIRECTORY_FIELDS)
+      .sort(req.query.pending === "true" ? { "deletionRequest.requestedAt": 1, _id: 1 } : { createdAt: -1, _id: -1 })
+      .skip((page - 1) * ACCOUNT_PAGE_SIZE).limit(ACCOUNT_PAGE_SIZE).lean(),
+    User.countDocuments(filter),
+    User.countDocuments({ ...existingAccount, "deletionRequest.requestedAt": { $exists: true } }),
   ]);
+  return res.json({ accounts: accounts.map(accountSummary), page, pageSize: ACCOUNT_PAGE_SIZE, total, pendingCount });
 };
 
-const deleteAccount = async (req, res) => {
-  const { password, confirmText } = req.body || {};
-  const confirmation = String(confirmText || "")
-    .trim()
-    .toUpperCase();
-  if (confirmation !== "DELETE") {
-    return res
-      .status(400)
-      .json({ message: "Please type DELETE to confirm account deletion." });
-  }
-
-  if (isProtectedDemoStaff(req.authUser)) {
-    return res.status(409).json({
-      message: "This seeded presentation account is protected and cannot be deleted.",
-    });
-  }
-
-  if (req.authUser.passwordHash) {
-    if (!password) {
-      return res
-        .status(400)
-        .json({ message: "Password is required to delete your account." });
-    }
-    const valid = await bcrypt.compare(
-      String(password),
-      req.authUser.passwordHash,
-    );
-    if (!valid) {
-      return res.status(401).json({ message: "Incorrect password." });
-    }
-  }
-
-  const mode =
-    String(env.accountDeleteMode || "soft").toLowerCase() === "hard"
-      ? "hard"
-      : "soft";
-  const userId = req.authUser._id;
-
-  if (mode === "hard") {
-    await anonymizeRelatedData(userId);
-    await req.authUser.deleteOne();
-    return res.json({ message: "Account deleted successfully", mode });
-  }
-
-  const deletedAlias = `deleted_${String(userId)}@deleted.local`;
-  req.authUser.email = deletedAlias;
-  req.authUser.username = undefined;
-  req.authUser.name = "Deleted User";
-  req.authUser.name_first = "Deleted";
-  req.authUser.name_last = "User";
-  req.authUser.phone = undefined;
-  req.authUser.passwordHash = "";
-  req.authUser.avatarUrl = "";
-  req.authUser.address = "";
-  req.authUser.billingAddress = {
-    region: "",
-    province: "",
-    city: "",
-    barangay: "",
-    street: "",
-  };
-  req.authUser.addresses = [];
-  req.authUser.privacy = normalizePrivacy(
-    req.authUser.privacy?.toObject?.() || {},
-    {
-      profileVisibility: "private",
-      showEmail: false,
-      showPhone: false,
-      activityStatus: false,
-      dataSharing: false,
-    },
-  );
-  req.authUser.notifications = normalizeNotifications(
-    req.authUser.notifications?.toObject?.() || {},
-    {
-      email: false,
-      inApp: false,
-      push: false,
-      sms: false,
-      accountUpdates: false,
-      orderUpdates: false,
-      systemAlerts: false,
-      promotions: false,
-      serviceUpdates: false,
-    },
-  );
-  req.authUser.accountStatus = "deleted";
-  req.authUser.isDeleted = true;
-  req.authUser.deletedAt = new Date();
-
-  await req.authUser.save();
-  await anonymizeRelatedData(userId);
-  return res.json({ message: "Account deleted successfully", mode });
-};
-
-const deleteUserById = async (req, res) => {
-  const target = await User.findById(req.params.id);
-  if (!target || target.isDeleted || target.accountStatus === "deleted") {
-    return res.status(404).json({ message: "User not found" });
-  }
-
-  if (!canManageTargetProfile(req.authUser, target)) {
-    return res.status(403).json({ message: "Forbidden" });
-  }
-
-  if (isProtectedDemoStaff(target)) {
-    return res.status(409).json({
-      message: "This seeded presentation account is protected and cannot be deleted.",
-    });
-  }
-
-  const mode =
-    String(env.accountDeleteMode || "soft").toLowerCase() === "hard"
-      ? "hard"
-      : "soft";
-  const userId = target._id;
-
-  if (mode === "hard") {
-    await anonymizeRelatedData(userId);
-    await target.deleteOne();
-    return res.json({ message: "Account deleted successfully", mode });
-  }
-
-  const deletedAlias = `deleted_${String(userId)}@deleted.local`;
-  target.email = deletedAlias;
-  target.username = undefined;
-  target.name = "Deleted User";
-  target.name_first = "Deleted";
-  target.name_last = "User";
-  target.phone = undefined;
-  target.passwordHash = "";
-  target.avatarUrl = "";
-  target.address = "";
-  target.billingAddress = {
-    region: "",
-    province: "",
-    city: "",
-    barangay: "",
-    street: "",
-  };
-  target.addresses = [];
-  target.privacy = normalizePrivacy(target.privacy?.toObject?.() || {}, {
-    profileVisibility: "private",
-    showEmail: false,
-    showPhone: false,
-    activityStatus: false,
-    dataSharing: false,
+const listAccountAudit = async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const page = pageNumber(req.query.page);
+  const filter = { entityType: "user", action: { $in: ACCOUNT_DELETION_EVENTS } };
+  const [logs, total] = await Promise.all([
+    AuditLog.find(filter).select("action user entityId changeDetails.after.role createdAt")
+      .sort({ createdAt: -1, _id: -1 })
+      .skip((page - 1) * ACCOUNT_PAGE_SIZE).limit(ACCOUNT_PAGE_SIZE).lean(),
+    AuditLog.countDocuments(filter),
+  ]);
+  const identities = await User.find({ _id: { $in: logs.flatMap((log) => [log.user, log.entityId]) }, ...existingAccount })
+    .select("username alias aliasDisplay").lean();
+  const usernames = new Map(identities.map((account) => [String(account._id), accountUsername(account)]));
+  return res.json({
+    logs: logs.map((log) => ({
+      id: String(log._id),
+      action: log.action,
+      actor: usernames.get(String(log.user)) || "",
+      actorId: log.user ? String(log.user) : "",
+      accountId: String(log.entityId),
+      username: usernames.get(String(log.entityId)) || "",
+      role: log.changeDetails?.after?.role || "",
+      timestamp: log.createdAt,
+    })),
+    page, pageSize: ACCOUNT_PAGE_SIZE, total,
   });
-  target.notifications = normalizeNotifications(
-    target.notifications?.toObject?.() || {},
-    {
-      email: false,
-      inApp: false,
-      push: false,
-      sms: false,
-      accountUpdates: false,
-      orderUpdates: false,
-      systemAlerts: false,
-      promotions: false,
-      serviceUpdates: false,
-    },
-  );
-  target.accountStatus = "deleted";
-  target.isDeleted = true;
-  target.deletedAt = new Date();
+};
 
-  await target.save();
-  await anonymizeRelatedData(userId);
-  return res.json({ message: "Account deleted successfully", mode });
+const deletionStatus = async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const target = await User.findOne({ _id: req.authUser._id, ...existingAccount }).select(ACCOUNT_DIRECTORY_FIELDS).lean();
+  if (!target) {
+    return res.status(404).json({ message: "User not found." });
+  }
+  if (target.deletionRequest?.requestedAt) {
+    return res.json({ status: "pending", requestedAt: target.deletionRequest.requestedAt });
+  }
+  const lastEvent = await AuditLog.findOne({ entityId: target._id, action: { $in: ACCOUNT_DELETION_EVENTS } })
+    .select("action").sort({ createdAt: -1, _id: -1 }).lean();
+  return res.json({
+    status: lastEvent?.action === "account_deletion_rejected" ? "rejected" : "none",
+    restriction: deletionEligibilityError(target),
+    requiresPassword: Boolean(req.authUser.passwordHash),
+  });
+};
+
+const recordDeletionEvent = (action, target, actorId, requestId, session) => new AuditLog({
+  action,
+  user: actorId,
+  entityType: "user",
+  entityId: target._id,
+  branch: target.assignedBranch || target.activeBranch || "",
+  changeDetails: { after: { role: target.role, requestId: String(requestId) } },
+}).save({ session });
+
+const accountTransaction = async (action) => {
+  const session = await mongoose.startSession();
+  try {
+    return await session.withTransaction(() => action(session));
+  } finally {
+    await session.endSession();
+  }
+};
+
+const submitDeletionRequest = async (req, res, targetId, selfRequest) => {
+  if (!mongoose.isObjectIdOrHexString(targetId)) return res.status(404).json({ message: "User not found." });
+  if (selfRequest && String(req.body?.confirmText || "").trim().toUpperCase() !== "DELETE") {
+    return res.status(400).json({ message: "Please type DELETE to confirm your request." });
+  }
+
+  const result = await accountTransaction(async (session) => {
+    const target = await User.findOne({ _id: targetId, ...existingAccount }).select("+deletionRequest").session(session);
+    if (!target) return { statusCode: 404, message: "User not found." };
+    if (!canManageTargetProfile(req.authUser, target)) return { statusCode: 403, message: "Forbidden." };
+    const restriction = deletionEligibilityError(target);
+    if (restriction) return { statusCode: 409, message: restriction };
+    if (selfRequest && target.passwordHash) {
+      const password = req.body?.password;
+      if (typeof password !== "string" || !password || password.length > 128) {
+        return { statusCode: 400, message: "Enter your current password to submit this request." };
+      }
+      if (!(await bcrypt.compare(password, target.passwordHash))) {
+        return { statusCode: 400, message: "Incorrect current password." };
+      }
+    }
+    if (target.deletionRequest?.requestedAt) return { requestedAt: target.deletionRequest.requestedAt };
+    const requestedAt = new Date();
+    const requestId = new mongoose.Types.ObjectId();
+    await User.updateOne({ _id: target._id }, {
+      $set: { deletionRequest: { _id: requestId, requestedAt, requestedBy: req.authUser._id } },
+    }, { session, runValidators: true });
+    await recordDeletionEvent("account_deletion_requested", target, req.authUser._id, requestId, session);
+    return { requestedAt, created: true };
+  });
+  if (result.statusCode) return res.status(result.statusCode).json({ message: result.message });
+  if (result.created) {
+    await notifyOperationalStaff({
+      title: "Account deletion request",
+      message: "A new request is ready for review in Dashboard → Account Management.",
+      type: "account",
+      category: "account_deletion",
+      route: "/superadmin/dashboard?tab=accounts&view=pending",
+      targetId: String(targetId),
+      targetType: "user",
+      dedupeKey: `account-deletion:${targetId}:${result.requestedAt.toISOString()}`,
+      roles: ["superadmin"],
+    }).catch((error) => console.warn("Unable to notify Superadmin of a deletion request:", error.message));
+  }
+  return res.status(result.created ? 202 : 200).json({
+    status: "pending", requestedAt: result.requestedAt, message: "Account deletion request pending Superadmin review.",
+  });
+};
+
+const deleteAccount = (req, res) => submitDeletionRequest(req, res, req.authUser._id, true);
+const deleteUserById = (req, res) => submitDeletionRequest(req, res, req.params.id, false);
+
+const applyApprovedDeletion = async (target, session) => {
+  const userId = target._id;
+  await anonymizeRelatedData(userId, session);
+  if (String(env.accountDeleteMode).toLowerCase() === "hard") {
+    await target.deleteOne({ session });
+    return;
+  }
+
+  target.set({
+    email: `deleted_${String(userId)}@deleted.local`,
+    username: undefined,
+    alias: undefined,
+    aliasDisplay: undefined,
+    googleId: undefined,
+    name: "Deleted User",
+    name_first: "Deleted",
+    name_last: "User",
+    suffix: "",
+    phone: undefined,
+    passwordHash: "",
+    avatarUrl: "",
+    address: "",
+    municipality: "",
+    municipality_code: "",
+    submunicipality: "",
+    submunicipality_code: "",
+    thoroughfare: "",
+    property_block_lot: "",
+    apartment_unit: "",
+    landmark: "",
+    delivery_instructions: "",
+    billingAddress: {},
+    location: undefined,
+    addresses: [],
+    expoPushTokens: [],
+    privacy: normalizePrivacy({}, {
+      profileVisibility: "private", showEmail: false, showPhone: false, activityStatus: false, dataSharing: false,
+    }),
+    notifications: normalizeNotifications({}, {
+      email: false, inApp: false, push: false, sms: false, accountUpdates: false,
+      orderUpdates: false, systemAlerts: false, promotions: false, serviceUpdates: false,
+    }),
+    accountStatus: "deleted",
+    isDeleted: true,
+    deletedAt: new Date(),
+    deletionRequest: undefined,
+  });
+  await target.save({ session, validateModifiedOnly: true });
+};
+
+const reviewDeletionRequest = async (req, res) => {
+  if (req.authUser.role !== "superadmin") return res.status(403).json({ message: "Forbidden." });
+  const { id } = req.params;
+  const { decision, requestId } = req.body || {};
+  if (!mongoose.isObjectIdOrHexString(id)) return res.status(404).json({ message: "User not found." });
+  if (!["approve", "reject"].includes(decision)) return res.status(400).json({ message: "Choose Approve or Reject." });
+  // Match the reviewed request, so a stale browser cannot act on a new request.
+  if (typeof requestId !== "string" || !mongoose.isObjectIdOrHexString(requestId)) {
+    return res.status(400).json({ message: "Refresh the deletion queue and select the request again." });
+  }
+
+  const result = await accountTransaction(async (session) => {
+    const target = await User.findOne({ _id: id, ...existingAccount }).select("+deletionRequest").session(session);
+    if (!target || String(target.deletionRequest?._id) !== requestId) {
+      return { statusCode: 409, message: "This request has already changed. Refresh the deletion queue." };
+    }
+    const restriction = deletionEligibilityError(target);
+    if (decision === "approve" && restriction) return { statusCode: 409, message: restriction };
+    if (decision === "approve") {
+      await applyApprovedDeletion(target, session);
+    } else {
+      await User.updateOne({ _id: target._id }, { $unset: { deletionRequest: "" } }, { session });
+    }
+    const status = decision === "approve" ? "approved" : "rejected";
+    await recordDeletionEvent(`account_deletion_${status}`, target, req.authUser._id, requestId, session);
+    return { status };
+  });
+
+  if (result.statusCode) return res.status(result.statusCode).json({ message: result.message });
+  if (result.status === "approved") invalidateAuthCache(id);
+  return res.json(result);
 };
 
 const listUsers = async (req, res) => {
@@ -1409,6 +1497,10 @@ module.exports = {
   updateNotifications,
   changePassword: withIdentityConflict(changePassword),
   deleteAccount,
+  listAccountDirectory,
+  listAccountAudit,
+  deletionStatus,
+  reviewDeletionRequest,
   deleteUserById,
   unlockUser,
   updateUserStatus,
