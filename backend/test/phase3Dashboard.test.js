@@ -144,3 +144,38 @@ test('Superadmin date and branch filters keep Manila midnights and branch work o
   assert.equal(completedTaskMatch.branch, 'Bulacan');
   assert.deepEqual(completedTaskMatch.assignedTechnicianId, { $in: [technicianId] });
 });
+
+test('branch Admin operations are scoped to the signed-in branch', async (t) => {
+  const User = require('../src/models/User');
+  const Order = require('../src/models/Order');
+  const Task = require('../src/models/Task');
+  const ServiceRequest = require('../src/models/ServiceRequest');
+  t.mock.method(Order, 'aggregate', async (pipeline) => {
+    assert.equal(pipeline[0].$match.$or[0].stockSourceBranch, 'Bulacan');
+    return [];
+  });
+  t.mock.method(User, 'countDocuments', async (query) => {
+    if (query.role !== 'technician') return 0;
+    assert.equal(query.assignedBranch, 'Bulacan');
+    return 3;
+  });
+  t.mock.method(Task, 'countDocuments', async (query) => {
+    assert.equal(query.branch, 'Bulacan');
+    return 2;
+  });
+  t.mock.method(User, 'find', (query) => {
+    assert.equal(query.assignedBranch, 'Bulacan');
+    return { select: () => ({ lean: async () => [{ _id: 'tech-id', name: 'Technician' }] }) };
+  });
+  t.mock.method(Task, 'aggregate', async (pipeline) => {
+    assert.equal(pipeline[0].$match.branch, 'Bulacan');
+    return [];
+  });
+  t.mock.method(ServiceRequest, 'countDocuments', async () => 0);
+  const res = response();
+  await getMyDashboard({ authUser: { role: 'admin' }, activeBranch: 'Bulacan', query: { branch: 'Cavite' } }, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.stats.branchLabel, 'Bulacan');
+  assert.equal(res.body.stats.pendingTasks, 2);
+  assert.equal(res.body.stats.activeTechnicians, 3);
+});

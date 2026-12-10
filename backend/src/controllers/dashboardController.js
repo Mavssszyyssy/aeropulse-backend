@@ -436,8 +436,8 @@ const getAdminDashboard = async (activeBranch = "", { includeAllTechnicians = fa
   const customerQuery = { role: "customer" };
   const serviceQuery = {};
   if (activeBranch) {
-    taskQuery.$or = [{ branch: activeBranch }, { branch: "" }, { branch: { $exists: false } }];
-    techQuery.$or = [{ assignedBranch: activeBranch }, { assignedBranch: "" }, { assignedBranch: { $exists: false } }];
+    taskQuery.branch = activeBranch;
+    techQuery.assignedBranch = activeBranch;
     customerQuery.$or = [{ activeBranch }, { activeBranch: "" }, { activeBranch: { $exists: false } }];
     serviceQuery.$or = [{ branch: activeBranch }, { branch: "" }, { branch: { $exists: false } }];
   }
@@ -447,7 +447,7 @@ const getAdminDashboard = async (activeBranch = "", { includeAllTechnicians = fa
     User.countDocuments(techQuery),
     User.countDocuments(customerQuery),
     ServiceRequest.countDocuments(serviceQuery),
-    getTechnicianKPIs(activeBranch),
+    getTechnicianKPIs(activeBranch, { strictBranch: true }),
   ]);
   return {
     stats: {
