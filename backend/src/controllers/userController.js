@@ -1074,23 +1074,27 @@ const accountSummary = (user) => ({
   deletionRestriction: deletionEligibilityError(user),
 });
 
-const listAccountDirectory = async (req, res) => {
-  res.set("Cache-Control", "no-store");
-  const page = pageNumber(req.query.page);
-  const role = typeof req.query.role === "string" ? req.query.role : "";
-  const search = sanitizeText(req.query.search, 254);
+const accountDirectoryFilter = (query) => {
+  const role = typeof query.role === "string" ? query.role : "";
+  const search = sanitizeText(query.search, 254);
   const filter = { ...existingAccount };
   if (role) {
-    if (!User.schema.path("role").enumValues.includes(role)) {
-      return res.status(400).json({ message: "Invalid account role." });
-    }
+    if (!User.schema.path("role").enumValues.includes(role)) return null;
     filter.role = role;
   }
-  if (req.query.pending === "true") filter["deletionRequest.requestedAt"] = { $exists: true };
   if (search) {
     const match = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
     filter.$or = ["username", "alias", "email"].map((field) => ({ [field]: match }));
   }
+  return filter;
+};
+
+const listAccountDirectory = async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const page = pageNumber(req.query.page);
+  const filter = accountDirectoryFilter(req.query);
+  if (!filter) return res.status(400).json({ message: "Invalid account role." });
+  if (req.query.pending === "true") filter["deletionRequest.requestedAt"] = { $exists: true };
 
   const [accounts, total, pendingCount] = await Promise.all([
     User.find(filter).select(ACCOUNT_DIRECTORY_FIELDS)
@@ -1102,30 +1106,70 @@ const listAccountDirectory = async (req, res) => {
   return res.json({ accounts: accounts.map(accountSummary), page, pageSize: ACCOUNT_PAGE_SIZE, total, pendingCount });
 };
 
+const listAccountHistory = async (req, res, page) => {
+  const filter = accountDirectoryFilter(req.query);
+  if (!filter) return res.status(400).json({ message: "Invalid account role." });
+  const [accounts, total] = await Promise.all([
+    User.find(filter).select("username alias aliasDisplay email role createdAt lastLogin")
+      .sort({ createdAt: -1, _id: -1 }).skip((page - 1) * ACCOUNT_PAGE_SIZE).limit(ACCOUNT_PAGE_SIZE).lean(),
+    User.countDocuments(filter),
+  ]);
+  return res.json({
+    accounts: accounts.map((account) => ({
+      id: String(account._id),
+      username: accountUsername(account),
+      email: account.email || "",
+      role: account.role,
+      createdAt: account.createdAt || null,
+      lastLogin: account.lastLogin || null,
+    })),
+    page, pageSize: ACCOUNT_PAGE_SIZE, total,
+  });
+};
+
 const listAccountAudit = async (req, res) => {
   res.set("Cache-Control", "no-store");
   const page = pageNumber(req.query.page);
-  const filter = { entityType: "user", action: { $in: ACCOUNT_DELETION_EVENTS } };
+  const scope = req.query.scope ?? "deletion";
+  if (scope === "history") return listAccountHistory(req, res, page);
+  if (scope !== "system" && scope !== "deletion") {
+    return res.status(400).json({ message: "Invalid audit view." });
+  }
+  const system = scope === "system";
+  const filter = system ? {} : { entityType: "user", action: { $in: ACCOUNT_DELETION_EVENTS } };
+  const fields = "action user entityId changeDetails.after.role createdAt" + (system ? " entityType branch description" : "");
   const [logs, total] = await Promise.all([
-    AuditLog.find(filter).select("action user entityId changeDetails.after.role createdAt")
+    AuditLog.find(filter).select(fields)
       .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * ACCOUNT_PAGE_SIZE).limit(ACCOUNT_PAGE_SIZE).lean(),
     AuditLog.countDocuments(filter),
   ]);
-  const identities = await User.find({ _id: { $in: logs.flatMap((log) => [log.user, log.entityId]) }, ...existingAccount })
-    .select("username alias aliasDisplay").lean();
+  const accountIds = [...new Set(logs.flatMap((log) => [log.user, !system || log.entityType === "user" ? log.entityId : null])
+    .filter(Boolean).map(String))];
+  const identities = accountIds.length ? await User.find({ _id: { $in: accountIds }, ...existingAccount })
+    .select("username alias aliasDisplay").lean() : [];
   const usernames = new Map(identities.map((account) => [String(account._id), accountUsername(account)]));
   return res.json({
-    logs: logs.map((log) => ({
-      id: String(log._id),
-      action: log.action,
-      actor: usernames.get(String(log.user)) || "",
-      actorId: log.user ? String(log.user) : "",
-      accountId: String(log.entityId),
-      username: usernames.get(String(log.entityId)) || "",
-      role: log.changeDetails?.after?.role || "",
-      timestamp: log.createdAt,
-    })),
+    logs: logs.map((log) => {
+      const entityId = log.entityId ? String(log.entityId) : "";
+      const accountId = !system || log.entityType === "user" ? entityId : "";
+      return {
+        id: String(log._id),
+        action: log.action,
+        actor: usernames.get(String(log.user)) || "",
+        actorId: log.user ? String(log.user) : "",
+        accountId,
+        username: usernames.get(accountId) || "",
+        role: log.changeDetails?.after?.role || "",
+        timestamp: log.createdAt,
+        ...(system ? {
+          entityType: log.entityType || "",
+          entityId,
+          branch: log.branch || "",
+          description: log.description || "",
+        } : {}),
+      };
+    }),
     page, pageSize: ACCOUNT_PAGE_SIZE, total,
   });
 };

@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
 const User = require("../src/models/User");
 const AuditLog = require("../src/models/AuditLog");
-const { deleteAccount, deleteUserById, listAccountDirectory, reviewDeletionRequest } = require("../src/controllers/userController");
+const { deleteAccount, deleteUserById, listAccountAudit, listAccountDirectory, reviewDeletionRequest } = require("../src/controllers/userController");
 
 const response = () => ({
   statusCode: 200,
@@ -119,6 +119,81 @@ test("the directory paginates and returns only the allowed identity fields", asy
   assert.equal("registrationDevice" in res.body.accounts[0], false);
   assert.equal("registrationDevice" in account.toJSON(), false);
   assert.equal(User.schema.path("registrationDevice").options.select, false);
+});
+
+test("System activity reads saved events across branches and omits private audit fields", async (t) => {
+  const actor = new User({ alias: "staff.audit", role: "superadmin" });
+  const entityId = new mongoose.Types.ObjectId();
+  const log = {
+    _id: new mongoose.Types.ObjectId(), user: actor._id, entityId, entityType: "restock_order",
+    action: "restock_order_received", branch: "Bulacan", description: "Received 5 units",
+    createdAt: new Date("2026-12-05T06:00:00Z"), ipAddress: "192.0.2.5", changeDetails: { before: { internal: true } },
+  };
+  const auditQuery = {
+    select(fields) {
+      assert.ok(fields.includes("description"));
+      assert.ok(!fields.includes("ipAddress"));
+      return this;
+    },
+    sort(sort) { assert.deepEqual(sort, { createdAt: -1, _id: -1 }); return this; },
+    skip(count) { assert.equal(count, 25); return this; },
+    limit(count) { assert.equal(count, 25); return this; },
+    async lean() { return [log]; },
+  };
+  t.mock.method(AuditLog, "find", (filter) => {
+    assert.deepEqual(filter, {});
+    return auditQuery;
+  });
+  t.mock.method(AuditLog, "countDocuments", async () => 26);
+  t.mock.method(User, "find", (filter) => {
+    assert.deepEqual(filter._id.$in, [String(actor._id)]);
+    return { select: () => ({ lean: async () => [actor] }) };
+  });
+
+  const res = await listAccountAudit({ query: { scope: "system", page: "2" } }, response());
+  assert.equal(res.body.total, 26);
+  const [entry] = res.body.logs;
+  assert.equal(entry.timestamp, log.createdAt);
+  assert.equal(entry.actor, "staff.audit");
+  assert.equal(entry.branch, "Bulacan");
+  assert.equal(entry.entityId, String(entityId));
+  assert.equal(entry.description, "Received 5 units");
+  assert.equal("ipAddress" in entry, false);
+  assert.equal("changeDetails" in entry, false);
+});
+
+test("Account history uses stored timestamps and returns null for an unrecorded sign-in", async (t) => {
+  const createdAt = new Date("2025-09-02T06:00:00Z");
+  const lastLogin = new Date("2026-12-12T06:00:00Z");
+  const fixtures = [
+    new User({ role: "customer", alias: "signed.in", createdAt, lastLogin, passwordHash: "unused" }),
+    new User({ role: "customer", alias: "no.signin" }),
+  ];
+  t.mock.method(User, "find", (filter) => {
+    assert.equal(filter.role, "customer");
+    assert.equal(filter.$or[0].username.test("signed.in"), true);
+    assert.equal(filter.$or[0].username.test("signedxin"), false);
+    assert.deepEqual(filter.accountStatus, { $ne: "deleted" });
+    return {
+      select(fields) {
+        assert.ok(fields.includes("lastLogin"));
+        return this;
+      },
+      sort() { return this; },
+      skip() { return this; },
+      limit() { return this; },
+      async lean() { return fixtures; },
+    };
+  });
+  t.mock.method(User, "countDocuments", async () => 2);
+  const res = await listAccountAudit({ query: { scope: "history", role: "customer", search: "signed.in" } }, response());
+  const [signedIn, unrecorded] = res.body.accounts;
+  assert.equal(signedIn.createdAt.toISOString(), createdAt.toISOString());
+  assert.equal(signedIn.lastLogin.toISOString(), lastLogin.toISOString());
+  assert.equal(unrecorded.lastLogin, null);
+  assert.equal(unrecorded.createdAt, null);
+  assert.equal("passwordHash" in signedIn, false);
+  assert.equal((await listAccountAudit({ query: { scope: "invalid" } }, response())).statusCode, 400);
 });
 
 test("branch staff cannot submit requests on another branch's accounts", async (t) => {
