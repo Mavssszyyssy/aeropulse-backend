@@ -20,6 +20,9 @@ const auditLogSchema = new mongoose.Schema(
         "low_stock_alert",
         "user_registered",
         "user_login",
+        "user_logout",
+        "user_password_reset",
+        "user_activity",
         "account_deletion_requested",
         "account_deletion_approved",
         "account_deletion_rejected",
@@ -42,12 +45,12 @@ const auditLogSchema = new mongoose.Schema(
     },
     entityType: {
       type: String,
-      enum: ["product", "inventory_change_request", "restock_order", "user", "order"],
+      enum: ["product", "inventory_change_request", "restock_order", "user", "order", "task", "service_request", "parts_request", "reorder_request", "unit", "notification", "contact_message", "activity"],
       required: true,
     },
     entityId: {
       type: mongoose.Schema.Types.ObjectId,
-      required: true,
+      required() { return this.entityType !== "activity"; },
     },
     changeDetails: {
       before: mongoose.Schema.Types.Mixed,
@@ -71,6 +74,10 @@ auditLogSchema.index({ branch: 1, createdAt: -1 });
 auditLogSchema.index({ user: 1, createdAt: -1 });
 auditLogSchema.index({ action: 1, createdAt: -1 });
 auditLogSchema.index({ entityId: 1, action: 1, createdAt: -1 });
+
+auditLogSchema.post("save", function markRequestAudit(doc) {
+  require("../services/activityAuditContext").markAuditRecorded(doc.user);
+});
 
 auditLogSchema.set("toJSON", {
   transform: (_doc, ret) => {

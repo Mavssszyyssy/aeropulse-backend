@@ -5,7 +5,6 @@ const User = require("../models/User");
 const { validatePersonName } = require("../domain/personNameValidation");
 const { validateAccountSuffix } = require("../domain/accountSuffix");
 const OtpRequest = require("../models/OtpRequest");
-const AuditLog = require("../models/AuditLog");
 const { signUserAccessToken } = require("../utils/token");
 const env = require("../config/env");
 const { BRANCHES } = require("../domain/branchRouting");
@@ -39,6 +38,31 @@ const LOGIN_MAX_ATTEMPTS = 5;
 const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
 const BARE_EMAIL_DOMAIN_PATTERN = /^[a-z0-9][a-z0-9.-]*\.(?:com|net|org|edu|gov|ph|co|io|app|dev|info|biz)$/i;
 const ACCOUNT_LOGIN_ID_PATTERN = /^[a-z0-9._+-]{2,64}$/i;
+
+const markAuthActivity = (req, user, action, description, timestamp) => {
+  req.auditActivity = {
+    actor: user, action, description, timestamp,
+    entityType: "user", entityId: user._id,
+  };
+};
+
+// Logout is also used to clear unauthenticated registration drafts. Only a
+// current, verified bearer session can identify an actual signing-out user.
+const logoutActor = async (req) => {
+  const authorization = req.headers?.authorization || "";
+  if (!authorization.startsWith("Bearer ")) return null;
+  try {
+    const payload = jwt.verify(authorization.slice(7), env.jwtSecret);
+    if (!payload.sub || !payload.role || payload.purpose || payload.recovery) return null;
+    const user = await User.findById(payload.sub).select("role accountStatus isDeleted assignedBranch activeBranch security.sessionVersion");
+    if (!user || user.isDeleted || ["disabled", "deleted"].includes(user.accountStatus)
+      || payload.role !== user.role
+      || Number(payload.securityVersion || 0) !== Number(user.security?.sessionVersion || 0)) return null;
+    return user;
+  } catch (_error) {
+    return null;
+  }
+};
 
 const respondWithLoginLockout = (res, lockoutUntil) => res.status(429).json({
   code: "LOGIN_LOCKED",
@@ -460,6 +484,7 @@ const register = async (req, res) => {
     if (req.session) req.session.destroy();
 
     const token = signUserAccessToken(newUser);
+    markAuthActivity(req, newUser, "user_registered", "Customer account created", newUser.createdAt);
     return res.json({ success: true, token, user: newUser.toJSON() });
   } catch (err) {
     const conflictMessage = duplicateIdentityMessage(err);
@@ -601,6 +626,7 @@ const verifyLoginEmail = async (req, res) => {
     user.lastLogin = new Date();
     await user.save();
     const token = signUserAccessToken(user);
+    markAuthActivity(req, user, "user_login", "Sign-in verified", user.lastLogin);
     return res.json({ success: true, token, user: user.toJSON() });
   } catch (error) {
     console.error("Email login verification failed:", error.message);
@@ -660,6 +686,8 @@ const resendLoginEmail = async (req, res) => {
 const logout = async (req, res) => {
   console.info("[AUTH] Clearing the current registration session.");
   try {
+    const actor = await logoutActor(req);
+    if (actor) markAuthActivity(req, actor, "user_logout", "User signed out");
     const email =
       req.session?.registrationProgress?.email ||
       req.session?.tempRegistrationEmail;
@@ -823,6 +851,7 @@ const resetPasswordWithCode = async (req, res) => {
   user.passwordHash = await bcrypt.hash(newPassword, salt);
   user.security.sessionVersion = Number(user.security?.sessionVersion || 0) + 1;
   await user.save();
+  markAuthActivity(req, user, "user_password_reset", "Password reset verified");
   res.json({ message: "Success" });
 };
 

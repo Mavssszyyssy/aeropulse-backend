@@ -386,7 +386,8 @@ const getAuditLogs = async (req, res) => {
     if (req.authUser?.role !== "superadmin") {
       match.action = {
         ...(actionFilter ? { $eq: actionFilter } : {}),
-        $nin: ["account_deletion_requested", "account_deletion_approved", "account_deletion_rejected"],
+        $nin: ["account_deletion_requested", "account_deletion_approved", "account_deletion_rejected",
+          "user_registered", "user_login", "user_logout", "user_password_reset", "user_activity"],
       };
       if (activeBranch) match.branch = activeBranch;
     }

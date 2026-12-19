@@ -15,6 +15,7 @@ const { createAuthRateLimit, createAuthSessionMiddleware } = require("./middlewa
 const { httpErrorHandler } = require("./middleware/httpErrorHandler");
 const { createPerformanceTiming } = require("./middleware/performanceTiming");
 const { requestTextValidation } = require("./middleware/requestTextValidation");
+const { activityAudit } = require("./middleware/activityAudit");
 
 const authRoutes = require("./routes/authRoutes");
 const userRoutes = require("./routes/userRoutes");
@@ -111,6 +112,7 @@ app.use(
 );
 
 app.use("/api", requestTextValidation);
+app.use("/api", activityAudit);
 
 app.get("/api/health", (_req, res) => {
   res.set("Cache-Control", "no-store");
